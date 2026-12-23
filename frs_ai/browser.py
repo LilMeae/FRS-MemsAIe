@@ -17,6 +17,22 @@ from .robots import BANNED
 
 URL = "https://rebuilt.frsim.com/"
 HOOK = (Path(__file__).parent / "hook.js").read_text(encoding="utf8")
+# CSS animations and transitions jump straight to their end, so nothing is left half faded in.
+NO_ANIMATION = """(() => {
+  const sheet = new CSSStyleSheet();
+  sheet.replaceSync(`*, *::before, *::after, ::view-transition-group(*), ::view-transition-old(*), ::view-transition-new(*) {
+    animation-duration: 0s !important; animation-delay: 0s !important; animation-iteration-count: 1 !important;
+    transition-duration: 0s !important; transition-delay: 0s !important; scroll-behavior: auto !important; }`);
+  document.adoptedStyleSheets = [...document.adoptedStyleSheets, sheet];
+})()"""
+GPU_JS = """() => {
+  const gl = document.createElement('canvas').getContext('webgl2');
+  const info = gl && gl.getExtension('WEBGL_debug_renderer_info');
+  const name = gl ? gl.getParameter(info ? info.UNMASKED_RENDERER_WEBGL : gl.RENDERER) : 'no WebGL';
+  if (gl && gl.getExtension('WEBGL_lose_context')) gl.getExtension('WEBGL_lose_context').loseContext();
+  return name;
+}"""
+SOFTWARE = re.compile(r"swiftshader|llvmpipe|basic render|software|no webgl", re.I)
 FORBIDDEN = re.compile(r"ranked|save replay|sign in|buy|pass", re.I)
 
 STATE_JS = """() => {
@@ -67,7 +83,8 @@ class Window:
                               f"--window-position={40 + 60 * self.index},{40 + 60 * self.index}",
                               "--no-first-run", "--no-default-browser-check", "--mute-audio",
                               "--disable-background-timer-throttling", "--disable-renderer-backgrounding",
-                              "--disable-backgrounding-occluded-windows", "about:blank"])
+                              "--disable-backgrounding-occluded-windows",
+                              "--ignore-gpu-blocklist", "--enable-gpu-rasterization", "--force_high_performance_gpu", "about:blank"])
             for _ in range(60):
                 if self._up():
                     break
@@ -75,7 +92,12 @@ class Window:
         self.browser = await self.pw.chromium.connect_over_cdp(f"http://127.0.0.1:{self.port}")
         ctx = self.browser.contexts[0]
         await ctx.add_init_script(HOOK)
+        await ctx.add_init_script(NO_ANIMATION)
         self.page = ctx.pages[0] if ctx.pages else await ctx.new_page()
+        await self.page.emulate_media(reduced_motion="reduce")   # for animations the page runs by script
+        self.gpu = await self.page.evaluate(GPU_JS)
+        if SOFTWARE.search(self.gpu):
+            print(f"WARNING: window {self.index} is not using the GPU ({self.gpu}); see docs/troubleshooting.md", flush=True)
         return self
 
     def _up(self):

@@ -74,7 +74,7 @@ def test_new_models_learn_from_the_right_demonstrations(monkeypatch, tmp_path):
     calls, copied = [], {}
 
     class Win:
-        def __init__(self, pw, index): self.index = index
+        def __init__(self, pw, index): self.index, self.gpu = index, "test"
         async def connect(self): return self
         async def host_room(self, r): return "ABCD"
         async def join_room(self, code, r): pass

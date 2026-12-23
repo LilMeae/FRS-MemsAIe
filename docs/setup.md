@@ -41,4 +41,6 @@ Models are not in the repository. Copy `runs/solo.pt`, `runs/solo_best.pt` and `
 
 ## The bots' Chrome windows
 
+They draw on the GPU, preferring the faster one if there are two, and CSS animations are turned off. Your normal Chrome is unaffected. Each training start logs the GPU of every window (`window_gpus`).
+
 Each window has its own profile in `state/`, separate from your normal Chrome. While one is open, other programs on your computer can control it, so do not sign in to personal accounts there. `state/` can hold cookies; it is ignored by git and must never be shared.

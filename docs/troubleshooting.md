@@ -13,6 +13,7 @@ Start with `.\frs-ai check` and `.\frs-ai status`.
 | "menu never appeared" | Check your connection and whether the site opens in the bot's window |
 | `Timeout` errors now and then | One window missed one match; training carries on. If they repeat, the site's menus have probably changed: see [Development](development.md) |
 | `hz` below about 6 | The computer is overloaded. Use fewer `--windows`, close other programs, plug the laptop in |
+| "window N is not using the GPU" | Update the graphics driver and plug the laptop in. In Windows Settings > System > Display > Graphics, set Chrome to High performance |
 | Computer gets hot | Use `--windows 2` or `3` and keep the vents clear |
 | Models fail to load with a size mismatch | They come from an older version with different inputs. Move them out of `runs/` and train again |
 

@@ -127,3 +127,9 @@ def test_ranked_and_account_buttons_are_never_clicked():
     from frs_ai.browser import FORBIDDEN
     assert all(FORBIDDEN.search(t) for t in ("RANKED", "Play ranked", "Sign in", "SAVE REPLAY", "Winter Pass"))
     assert not any(FORBIDDEN.search(t) for t in ("SINGLEPLAYER", "MULTIPLAYER", "START MATCH", "READY UP", "CREATE ROOM"))
+
+
+def test_software_drawing_is_noticed():
+    from frs_ai.browser import SOFTWARE
+    assert SOFTWARE.search("ANGLE (Google, Vulkan 1.3.0 (SwiftShader Device), SwiftShader driver)") and SOFTWARE.search("no WebGL")
+    assert not SOFTWARE.search("ANGLE (NVIDIA, NVIDIA GeForce RTX 4060 Laptop GPU Direct3D11 vs_5_0 ps_5_0, D3D11)")

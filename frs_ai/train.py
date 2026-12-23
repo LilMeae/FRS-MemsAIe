@@ -245,6 +245,7 @@ async def main(a):
 
     async with async_playwright() as pw:
         wins = [await Window(pw, i).connect() for i in range(a.windows)]
+        say({"window_gpus": [w.gpu for w in wins]})
         solo, uni = (Learner(n, a.imitate or bool(a.demos)) for n in ("solo", "unified"))
 
         sizes = list(range(2, min(a.windows, 6) + 1))
