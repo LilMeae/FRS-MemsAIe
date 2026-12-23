@@ -29,12 +29,12 @@ A running training keeps the code it started with. Stop and start it to use your
 ## Common changes
 
 - **Ban a robot:** add its label to `BANNED` in `robots.py`.
-- **Add a robot the game gained:** add it to `robots.json`. `label` is the text after "DRIVE" on its button, `card` the exact name-and-place line on its card, and `team` the id the game reports in a match. A match with the wrong `team` id is rejected.
+- **Add a robot the game gained:** add it to `robots.json`. `label` is the text after "DRIVE" on its button, `card` the exact name-and-place line on its card, and `team` the id the game reports in a match. A match with the wrong `team` id is rejected. `type`, `shoots`, `tall`, `lanes`, `feeds` (metres) and `hang` come from the robot picker.
 - **Change the rewards:** edit `reward()`, `HOLD` or `MOVE_COST` in `train.py`. Existing models adapt as they keep training.
 - **Add a button:** add it to the end of `BUTTONS` in `field.py` and map it in `action_to_input` in `live.py`.
 - **Add an input:** change `EGO` or `OTHER` in `model.py` and fill it in `build_obs`.
 
-Adding a button or an input changes the network's shape, so old models no longer load. Run `train --imitate`: `widen()` fills the new parts of old demonstrations with zeros.
+Adding a button or an input changes the network's shape. For inputs, extend `upgrade_net()` and `upgrade_ego()` in `model.py` so older models and recordings keep working: new inputs start with zero weight, so a model plays exactly as before until it learns to use them. After adding a button, run `train --imitate`; `widen()` marks it as unpressed in old recordings.
 
 ## Rules to keep
 

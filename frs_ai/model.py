@@ -14,8 +14,11 @@ import torch.nn as nn
 import torch.nn.functional as F
 
 from . import field as S
+from .robots import ALL, features, from_stats
 
-EGO, OTHER, GW, GH = 37, 11, 32, 16  # EGO: 28 state features, 8 robot stats, special on/off
+STATE, STATS = 28, len(features(ALL[0]))
+EGO, OTHER, GW, GH = STATE + STATS + 1, 11, 32, 16   # EGO: match state, our robot's stats, special on/off
+OLD_STATS = 8                                        # files from before robot types hold only the first 8 stats
 LOCAL_CELL = 0.2  # metres per cell of the robot-frame patch (6.4 m x 3.2 m)
 
 
@@ -41,8 +44,8 @@ def build_obs(pos, vel, yaw, hop, cap, active, side, team, score, hub_active, ph
     ], -1)
     ego = torch.cat([ego, F.one_hot(phase, len(S.PHASES)).float()[:, None].expand(n, R, -1)], -1)
 
-    robot = torch.zeros(9, device=d) if robot is None else robot
-    ego = torch.cat([ego, robot.expand(n, R, 9)], -1)
+    robot = torch.zeros(STATS + 1, device=d) if robot is None else robot
+    ego = torch.cat([ego, robot.expand(n, R, STATS + 1)], -1)
     rel, relv = cp_pair(cp, pos, flip), cp_pair(cv, vel, flip)
     ry = yaw[:, None] + torch.where(side > 0, math.pi, 0.0)[None, :, None]
     mate = (team[None, :] == team[:, None]).float()[None].expand(n, R, R)
@@ -133,3 +136,22 @@ class Policy(nn.Module):
     @staticmethod
     def logp(ax, bt, a):
         return ax.log_prob(a[..., :3]).sum(-1) + bt.log_prob(a[..., 3:]).sum(-1)
+
+
+def upgrade_ego(ego):
+    """Bring recorded observations from before robot types up to date."""
+    if ego.shape[1] == EGO:
+        return ego
+    stats = ego[0, STATE:STATE + OLD_STATS].tolist()
+    now = torch.tensor(features(from_stats(stats)), dtype=ego.dtype).expand(len(ego), -1)
+    special = ego[:, STATE + OLD_STATS:] if ego.shape[1] > STATE + OLD_STATS else torch.zeros(len(ego), 1)
+    return torch.cat([ego[:, :STATE], now, special], 1)
+
+
+def upgrade_net(net):
+    """Older models get the new inputs with zero weight: they play exactly as before, then learn to use them."""
+    w = net["ego.0.weight"]
+    if w.shape[1] == STATE + OLD_STATS + 1:
+        cut = STATE + OLD_STATS
+        net = {**net, "ego.0.weight": torch.cat([w[:, :cut], w.new_zeros(len(w), STATS - OLD_STATS), w[:, cut:]], 1)}
+    return net

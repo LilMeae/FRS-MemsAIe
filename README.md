@@ -53,7 +53,8 @@ They pick a robot, ready up and wait for you to start. This works while training
 |---|---|
 | `check` | Checks Python, the GPU, Chrome and saved models |
 | `train` | Trains until stopped |
-| `status` | Shows progress and recent errors |
+| `train --robot 254` | Trains a specialist copy for one robot |
+| `status` | Shows progress and recent errors; add `--robots` for every robot |
 | `stop` | Finishes the current matches, saves and exits |
 | `play` | Plays one singleplayer match |
 | `join CODE` | Brings 1-5 bots into your private room |

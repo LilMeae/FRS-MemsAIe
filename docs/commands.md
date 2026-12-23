@@ -9,6 +9,7 @@ Trains until stopped, continuing from the models in `runs/`. Only one training c
 | Option | Default | Meaning |
 |---|---|---|
 | `--mode both\|solo\|unified` | `both` | Which model to train. `both` alternates between them. |
+| `--robot NAME` | all robots | Train a specialist: a copy of the shared model that only plays this robot. See below. |
 | `--windows N` | 4 | Chrome windows, 2-6. Solo rounds use all of them; room matches cycle through 2 up to N robots, so 6 includes 3v3. |
 | `--demos N` | 3 for a new model with no recordings | First play N new rounds of each kind with the hand-written driver and copy it. **Restarts both models.** |
 | `--imitate` | off | Restart both models from the saved demonstrations, without playing new ones |
@@ -17,9 +18,17 @@ Trains until stopped, continuing from the models in `runs/`. Only one training c
 
 `--demos` and `--imitate` replace `solo.pt` and `unified.pt`. To restart just one model, move its file out of `runs/` and run `train`. Copy them somewhere first if you want to keep them.
 
+### Specialists
+
+`train --robot 254` copies `solo.pt` and `unified.pt` to `solo-254.pt` and `unified-254.pt` the first time, then trains only those, on that robot only. The shared models are not changed. Run the same command again to continue. Add `--mode solo` or `--mode unified` to train just one.
+
+`play` and `join` use a robot's specialist automatically when there is one. Train the shared model first and for longer: a specialist starts from what it knows and does not receive its later improvements. To make a fresh copy, move the specialist's files out of `runs/`.
+
 ## status
 
 Shows whether training is running, the number of updates and matches, the average score of the last 10 updates against the 10 before, and recent errors. Scores vary a lot between robots, so judge by averages, not single matches.
+
+Below each shared model, one line for turrets and one for dumpers compares every robot's later matches with its own earlier ones. If one type keeps falling behind the other, the shared model is not serving it well. `--robots` lists every robot. Robots need 4 matches before they are compared, and small numbers still swing a lot.
 
 ## stop
 
@@ -32,7 +41,7 @@ Plays one singleplayer match.
 | Option | Default | Meaning |
 |---|---|---|
 | `--robot NAME` | random | For example `254` or `"2910 V2"` |
-| `--model NAME` | `solo_best`, or `solo` until it exists | `solo_best`, `solo` or `unified` |
+| `--model NAME` | the robot's specialist, then `solo_best`, then `solo` | Use exactly `solo_best`, `solo` or `unified` |
 | `--seconds S` | 175 | Longest match |
 
 ## join CODE
@@ -43,14 +52,14 @@ Brings bots into a private room you created. They ready up and wait; you start t
 |---|---|---|
 | `--bots N` | 1 | 1-5 |
 | `--robot NAME ...` | one random robot | One name for every bot, or one per bot: `--bots 2 --robot 254 1690` |
-| `--model NAME` | `unified`, or `solo` until it exists | `unified`, `solo` or `solo_best` |
+| `--model NAME` | the robot's specialist, then `unified`, then `solo` | Use exactly `unified`, `solo` or `solo_best` |
 | `--wait S` | 900 | How long to wait for you to start |
 
 The game decides which alliance each bot joins.
 
 ## robots
 
-Lists the robots the bots may use, with speed (m/s), fuel fired per second, capacity, and how well they shoot on the move.
+Lists the robots the bots may use, with speed (m/s), fuel fired per second, capacity, how well they shoot on the move, and type.
 
 ## check
 

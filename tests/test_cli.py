@@ -35,7 +35,7 @@ def test_summary_compares_recent_scores_with_earlier_ones():
 def test_joining_bots_are_mirrors_unless_named(monkeypatch):
     seen = []
 
-    async def fake(names, code, robots, wait):
+    async def fake(names, code, robots, wait, exact):
         seen.append([r["label"] for r in robots])
     monkeypatch.setattr("frs_ai.play.join", fake)
     cli.main(["join", "abcd", "--bots", "3"])
@@ -82,7 +82,7 @@ def test_new_models_learn_from_the_right_demonstrations(monkeypatch, tmp_path):
 
     async def play(w, net, robot, seconds, driver=None, mode="singleplayer"):
         calls.append((mode, driver is not None))
-        return ({"rew": torch.full((200,), float(mode == "private_room")), "ego": torch.zeros(200, train.EGO), "act": torch.zeros(200, train.live.S.ACT_DIM)},
+        return ({"rew": torch.full((200,), float(mode == "private_room")), "ego": torch.zeros(200, train.STATE + train.STATS + 1), "act": torch.zeros(200, train.live.S.ACT_DIM)},
                 {"robot": "254", "alliance": "blue", "score": 1.0, "hz": 9})
 
     def imitate(net, demos):
@@ -102,3 +102,53 @@ def test_new_models_learn_from_the_right_demonstrations(monkeypatch, tmp_path):
     (tmp_path / "unified.pt").unlink()
     asyncio.run(train.main(args))                        # recordings exist: copy them, play none
     assert not calls
+
+
+def test_progress_compares_each_robot_with_itself():
+    row = lambda i, a, b: {"model": "solo", "update": i, "matches": i, "mean": 1, "scores": [["254", "blue", a, 0, 0], ["1690", "blue", b, 0, 0]]}
+    old = [row(1, 9999.0, 9999.0), {"model": "solo", "imitation": {}}]          # before a restart: ignored
+    ups = cli.updates(old + [row(i, 400.0 if i < 3 else 200.0, 20.0 if i < 3 else 40.0) for i in range(1, 5)])["solo"]
+    assert cli.progress(ups) == {"254": (4, 400, 200), "1690": (4, 20, 40)}
+    turret, dumper = cli.by_type(ups)
+    assert "+100%" in turret and "-50%" in dumper                               # 1690 turret, 254 dumper
+    assert "too few" in cli.by_type(ups[:2])[0]
+
+
+def test_a_room_match_counts_once_per_robot():
+    ups = [{"update": 1, "teams": "1v1", "scores": [["254", "blue", 10.0, 0, 0], ["254", "red", 30.0, 0, 0]]}]
+    assert cli.progress(ups)["254"][0] == 1
+
+
+def test_specialists_copy_the_shared_model_and_leave_it_alone(monkeypatch, tmp_path):
+    import asyncio
+    import torch
+    from frs_ai import play, train
+
+    class Win:
+        def __init__(self, pw, index): self.index, self.gpu = index, "test"
+        async def connect(self): return self
+    used = []
+
+    async def match(w, net, robot, seconds, driver=None, mode="singleplayer"):
+        used.append(robot["label"])
+        n = 128
+        return ({"ego": torch.randn(n, train.STATE + train.STATS + 1), "oth": torch.zeros(n, 5, 11), "grid": torch.zeros(n, 2, 16, 32, dtype=torch.uint8),
+                 "act": torch.zeros(n, 8), "logp": torch.zeros(n), "val": torch.zeros(n), "rew": torch.rand(n)},
+                {"robot": robot["label"], "alliance": "blue", "score": 50.0, "hz": 9, "fire_speed": None, "special": 0})
+    for m in (train, play):
+        monkeypatch.setattr(m, "RUNS", tmp_path)
+    monkeypatch.setattr(train, "Window", Win)
+    monkeypatch.setattr(train, "play", match)
+    args = cli.parser().parse_args(["train", "--robot", "2910 V2", "--mode", "solo", "--windows", "2", "--rounds", "1"])
+    with pytest.raises(SystemExit, match="specialise"):
+        asyncio.run(train.main(args))
+    shared = train.Learner("solo")
+    shared.save()
+    before = (tmp_path / "solo.pt").read_bytes()
+    asyncio.run(train.main(args))
+    assert used == ["2910 V2"] * 2 and (tmp_path / "solo.pt").read_bytes() == before
+    assert play.load(["solo_best", "solo"], cli.robot("2910 V2"))[1] == "solo-2910-V2.pt"
+    assert play.load(["solo_best", "solo"], cli.robot("254"))[1] == "solo.pt"
+    assert play.load(["solo"], cli.robot("2910 V2"), exact=True)[1] == "solo.pt"
+    with pytest.raises(SystemExit):
+        cli.main(["train", "--robot", "254", "--imitate"])

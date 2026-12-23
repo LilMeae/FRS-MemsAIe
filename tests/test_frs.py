@@ -133,3 +133,53 @@ def test_software_drawing_is_noticed():
     from frs_ai.browser import SOFTWARE
     assert SOFTWARE.search("ANGLE (Google, Vulkan 1.3.0 (SwiftShader Device), SwiftShader driver)") and SOFTWARE.search("no WebGL")
     assert not SOFTWARE.search("ANGLE (NVIDIA, NVIDIA GeForce RTX 4060 Laptop GPU Direct3D11 vs_5_0 ps_5_0, D3D11)")
+
+
+def test_types_tell_robots_apart():
+    from frs_ai.robots import features
+    assert {r["type"] for r in POOL} == {"turret", "dumper"}
+    assert all((r["type"] == "turret") == r["turret"] for r in POOL)
+    assert len({tuple(features(r)) for r in POOL}) == len(POOL)
+
+
+def test_older_models_play_the_same_after_the_upgrade():
+    from frs_ai import model as M
+    from frs_ai.robots import features
+    cut, robot = M.STATE + M.OLD_STATS, POOL[5]
+    net = M.Policy().eval()
+    old = dict(net.state_dict())
+    old["ego.0.weight"] = torch.cat([old["ego.0.weight"][:, :cut], old["ego.0.weight"][:, -1:]], 1)
+    ego = torch.randn(4, cut + 1)
+    ego[:, M.STATE:cut] = torch.tensor(features(robot)[:M.OLD_STATS])
+    now = M.upgrade_ego(ego)
+    assert now.shape == (4, M.EGO) and torch.equal(now[:, -1], ego[:, -1])
+    assert torch.allclose(now[0, M.STATE:-1], torch.tensor(features(robot)))
+    want = torch.relu(torch.nn.functional.linear(ego, old["ego.0.weight"], old["ego.0.bias"]))
+    net.load_state_dict(M.upgrade_net(old))
+    assert torch.allclose(net.ego(now), want, atol=1e-5)
+    assert M.upgrade_ego(now) is now
+
+
+def test_weak_and_strong_robots_teach_equally():
+    from frs_ai.train import remember, rescale, scale
+    usual = {}
+    for _ in range(40):
+        remember(usual, "weak", 40.0)
+        remember(usual, "strong", 400.0)
+    a, b = (rescale({"rew": torch.tensor([s / 10])}, usual, k)["rew"].item() for k, s in (("weak", 40.0), ("strong", 400.0)))
+    assert 0.7 < a / b < 1.3                             # each had one usual match
+    assert scale({}, "new") == 1.0 and 1.5 < scale(usual, "new") < 3
+
+
+def test_recordings_know_their_robot_and_score():
+    from frs_ai.model import EGO, STATE
+    from frs_ai.robots import features
+    from frs_ai.train import recorded
+    ego = torch.zeros(5, EGO)
+    ego[:, STATE:-1] = torch.tensor(features(POOL[7]))
+    ego[:, 15] = torch.tensor([0, .4, .1, .7, 0])        # we score 40, they 30, we 60, they 70
+    tr = {"ego": ego, "rew": torch.zeros(5)}
+    label, score = recorded(tr)
+    assert label == POOL[7]["label"] and abs(score - 100) < 0.01
+    assert recorded({**tr, "score": torch.tensor(123.0)})[1] == 123
+    assert abs(recorded({"ego": ego * 0 + ego[:1], "rew": torch.full((5,), 10.0)})[1] - 500) < 0.01

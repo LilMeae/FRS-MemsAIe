@@ -68,23 +68,60 @@ def rows():
     return out
 
 
+def updates(rs):
+    """{model: its update rows}, counting only since that model last started over."""
+    out = {"solo": [], "unified": []}
+    for r in rs:
+        if "imitation" in r or "copied_from" in r:
+            out[r.get("model", "solo")] = []
+        elif "update" in r:
+            out.setdefault(r["model"], []).append(r)
+    return out
+
+
 def summary(rs, last=10):
     """One line per model: how much it has trained and how its scores are moving."""
     out = []
-    for m in ("solo", "unified"):
-        ups = [r for r in rs if r.get("model") == m and "update" in r]
+    for m, ups in updates(rs).items():
         if not ups:
-            out.append(f"{m:8} no updates yet")
+            out.append(f"{m:12} no updates yet")
             continue
         mean = lambda xs: sum(r["mean"] for r in xs) / len(xs)
-        line = f"{m:8} update {ups[-1]['update']}, {ups[-1]['matches']} matches, last {len(ups[-last:])} updates average {mean(ups[-last:]):.0f}"
+        line = f"{m:12} update {ups[-1]['update']}, {ups[-1]['matches']} matches, last {len(ups[-last:])} updates average {mean(ups[-last:]):.0f}"
         if len(ups) >= 2 * last:
             line += f" (the {last} before: {mean(ups[-2 * last:-last]):.0f})"
         out.append(line)
     return out
 
 
+def progress(ups):
+    """{robot: (matches, average of the earlier half, of the later half)}; halves are None below 4 matches."""
+    seen = {}
+    for u in ups:
+        for name, *rest in {s[0]: s for s in u["scores"]}.values() if "teams" in u else u["scores"]:
+            seen.setdefault(name, []).append(rest[1])
+    out = {}
+    for name, xs in seen.items():
+        h = len(xs) // 2
+        out[name] = (len(xs), sum(xs[:h]) / h, sum(xs[h:]) / (len(xs) - h)) if len(xs) >= 4 else (len(xs), None, None)
+    return out
+
+
+def by_type(ups):
+    """One line per robot type. Each robot is compared only with itself, so strong ones don't hide weak ones."""
+    seen, kinds = progress(ups), {r["label"]: r["type"] for r in POOL}
+    out = []
+    for kind in ("turret", "dumper"):
+        mine = {k: v for k, v in seen.items() if kinds.get(k) == kind}
+        ready = [(late - early) / max(early, 10) for _, early, late in mine.values() if early is not None]
+        text = f"{sum(ready) / len(ready):+.0%} from earlier to later matches, over {len(ready)} robots" if ready else "too few matches per robot to judge"
+        out.append(f"  {kind:7} {sum(v[0] for v in mine.values())} matches, {text}")
+    return out
+
+
 def cmd_train(a):
+    if a.robot and (a.demos or a.imitate):
+        raise SystemExit("--robot continues from the shared model, so it cannot be combined with --demos or --imitate.")
     lock = take_lock()
     if not lock:
         raise SystemExit("Training is already running. `frs-ai status` shows it, `frs-ai stop` ends it.")
@@ -113,7 +150,19 @@ def cmd_status(a):
         state += f", last result {(time.time() - log.stat().st_mtime) / 60:.0f} min ago"
     print("Training:", state)
     rs = rows()
-    print(*summary(rs), sep="\n")
+    ups = updates(rs)
+    for line, m in zip(summary(rs), ups):
+        print(line)
+        if m in ("solo", "unified") and ups[m]:
+            print(*by_type(ups[m]), sep="\n")
+    if a.robots:
+        for m in ups:
+            if ups[m]:
+                print(f"\n{m}\n{'robot':10}{'type':8}{'matches':>8}{'earlier':>9}{'later':>7}")
+                kinds, show = {r["label"]: r["type"] for r in POOL}, lambda x: "-" if x is None else f"{x:.0f}"
+                for name, (n, early, late) in sorted(progress(ups[m]).items(), key=lambda x: -x[1][0]):
+                    print(f"{name:10}{kinds.get(name, '?'):8}{n:8}{show(early):>9}{show(late):>7}")
+        print()
     errors = [r for r in rs[-20:] if "error" in r]
     if errors:
         print(f"{len(errors)} errors in the last {len(rs[-20:])} log lines; latest: {errors[-1]['error'][:160]}")
@@ -121,7 +170,7 @@ def cmd_status(a):
 
 def cmd_play(a):
     from .play import solo
-    asyncio.run(solo([a.model] if a.model else ["solo_best", "solo"], a.robot or pick(), a.seconds))
+    asyncio.run(solo([a.model] if a.model else ["solo_best", "solo"], a.robot or pick(), a.seconds, bool(a.model)))
 
 
 def cmd_join(a):
@@ -131,13 +180,19 @@ def cmd_join(a):
     if len(names) not in (1, a.bots):
         raise SystemExit(f"Name one robot for everyone, or exactly {a.bots}.")
     bots = names * a.bots if len(names) == 1 else names
-    asyncio.run(join([a.model] if a.model else ["unified", "solo"], a.code, bots, a.wait))
+    asyncio.run(join([a.model] if a.model else ["unified", "solo"], a.code, bots, a.wait, bool(a.model)))
+
+
+def kind(r):
+    if r["type"] == "turret":
+        return "turret"
+    return f"{'tall' if r['tall'] else 'short'} {r['type']}, shoots out the {r['shoots']}"
 
 
 def cmd_robots(a):
-    print(f"{'robot':10}{'speed':>7}{'fire/s':>8}{'capacity':>10}{'on the move':>13}  turret")
+    print(f"{'robot':10}{'speed':>7}{'fire/s':>8}{'capacity':>10}{'on the move':>13}  type")
     for r in POOL:
-        print(f"{r['label']:10}{r['speed']:7.1f}{r['fire']:8.0f}{r['capacity']:10.0f}{r['shoot_on_move']:13.0%}  {'yes' if r['turret'] else 'no'}")
+        print(f"{r['label']:10}{r['speed']:7.1f}{r['fire']:8.0f}{r['capacity']:10.0f}{r['shoot_on_move']:13.0%}  {kind(r)}")
     print("Never used:", ", ".join(sorted(BANNED)))
 
 
@@ -165,22 +220,24 @@ def parser():
     add("check", cmd_check, "check that this computer is ready")
     s = add("train", cmd_train, "train until stopped, resuming saved models")
     s.add_argument("--mode", choices=("both", "solo", "unified"), default="both", help="which model to train (default: both, in turn)")
+    s.add_argument("--robot", type=robot, help="train a copy of the shared model on this robot only, for example 254")
     s.add_argument("--windows", type=count(2, 6), default=4, help="Chrome windows, 2-6 (default 4; 6 allows 3v3)")
     s.add_argument("--demos", type=count(1, 50), help="rounds of new demonstrations first; restarts both models from them (default: 3 for a new model with no recordings)")
     s.add_argument("--imitate", action="store_true", help="restart both models from the saved demonstrations")
     s.add_argument("--rounds", type=int, default=-1, help="stop after this many rounds (default: never)")
     s.add_argument("--seconds", type=float, default=175, help="longest match, in seconds")
     add("stop", cmd_stop, "stop training after the current matches")
-    add("status", cmd_status, "show training progress")
+    s = add("status", cmd_status, "show training progress")
+    s.add_argument("--robots", action="store_true", help="also list every robot")
     s = add("play", cmd_play, "watch the AI play one singleplayer match")
     s.add_argument("--robot", type=robot, help='for example 254 or "2910 V2" (default: random)')
-    s.add_argument("--model", choices=("solo_best", "solo", "unified"), help="default: solo_best, or solo until that exists")
+    s.add_argument("--model", choices=("solo_best", "solo", "unified"), help="default: this robot's own model, then solo_best, then solo")
     s.add_argument("--seconds", type=float, default=175, help="longest match, in seconds")
     s = add("join", cmd_join, "bring AI bots into your private room")
     s.add_argument("code", type=room_code, help="the room's 4-character code")
     s.add_argument("--bots", type=count(1, 5), default=1, help="how many bots, 1-5 (default 1)")
     s.add_argument("--robot", type=robot, nargs="+", help="one robot for every bot, or one per bot (default: one random robot)")
-    s.add_argument("--model", choices=("unified", "solo_best", "solo"), help="default: unified")
+    s.add_argument("--model", choices=("unified", "solo_best", "solo"), help="default: each robot's own model, then unified")
     s.add_argument("--wait", type=float, default=900, help="seconds to wait for you to start (default 900)")
     add("robots", cmd_robots, "list the robots and their stats")
     return p

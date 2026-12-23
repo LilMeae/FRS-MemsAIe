@@ -14,7 +14,7 @@ train.py             a round of matches -> rewards -> PPO update -> next round
 
 The network always sees the field as the blue alliance; red robots get a view rotated by 180 degrees.
 
-- **Itself (37 numbers):** position, heading, speed, fuel held, direction to the hub, which hubs are active, score difference, clock and match phase; its robot's stats; whether its special is on
+- **Itself (42 numbers):** position, heading, speed, fuel held, direction to the hub, which hubs are active, score difference, clock and match phase; its robot's stats and type (turret or dumper, shooting direction, height, lanes, feeding range, climb level); whether its special is on
 - **Every other robot (11 numbers each):** position and speed relative to itself, heading, how full it is, teammate or opponent
 - **Fuel on the floor:** two 32x16 maps, one of the whole field and one close-up in front of and around the robot
 
@@ -33,6 +33,10 @@ Three axes (forward, right, turn) from -1 to 1, and five buttons: intake, score,
 - **+0.15** for each fuel picked up, taken back when the fuel leaves the robot. This only guides early learning; it cannot be farmed.
 - **Up to -1** for driving while shooting: `(1 - shoot on the move) x speed / top speed`. A robot rated 0% pays in full at top speed, one rated 95% almost nothing, and standing still is always free.
 
+### Every robot counts equally
+
+Some robots usually score ten times as much as others. Rewards are divided by the robot's own usual score (a running average, kept in the model file), so a good match with a weak robot teaches as much as a good match with a strong one. Robots with little history lean on the average of the others.
+
 ## How it trains
 
 1. **Demonstrations.** A simple hand-written driver (`driver.py`) plays, and each new model learns to copy it, so it starts out able to play. The solo model copies solo matches. The unified model copies those and private-room matches; without the second kind it froze as soon as another robot was on the field.
@@ -47,6 +51,7 @@ One round takes about 3 minutes, because matches run in real time. Expect improv
 | File | Contents |
 |---|---|
 | `solo.pt`, `unified.pt` | Latest models, with what is needed to resume |
+| `solo-254.pt`, `unified-254.pt` | Specialists for one robot, if you trained any |
 | `solo_best.pt` | Solo model with the best running average, kept from the 6th update on |
 | `demos.pt`, `room_demos.pt` | Recorded solo and room demonstrations |
 | `log.jsonl` | One line per update or error |

@@ -19,9 +19,9 @@ from playwright.async_api import async_playwright
 from . import live
 from .browser import SiteBlocked, Window
 from .driver import Driver
-from .model import EGO, Policy
+from .model import STATE, STATS, Policy, upgrade_ego, upgrade_net
 from .paths import RUNS
-from .robots import pick
+from .robots import from_stats, pick
 
 HZ = 10.0
 GAMMA, LAM = 0.997, 0.95
@@ -46,9 +46,40 @@ def reward(prev, cur, robot, shooting):
     return 0.1 * (margin + held - move)
 
 
-def mirror(n):
-    """Bot-vs-bot matches are mirrors: one random robot, driven by everyone in the match."""
-    return [pick()] * n
+def mirror(n, robot=None):
+    """Bot-vs-bot matches are mirrors: one robot (random unless given), driven by everyone in the match."""
+    return [robot or pick()] * n
+
+
+def scale(usual, label):
+    """How big this robot's scores usually are, where 1 means 100 points.
+
+    Rewards are divided by it, so a robot that scores 30 teaches as much as one that scores 600.
+    A robot with little history leans on the average of the others.
+    """
+    n, avg = usual.get(label, (0, 0.0))
+    overall = sum(a for _, a in usual.values()) / len(usual) if usual else 100.0
+    return min(6.0, max(0.25, (n * avg + 2 * overall) / (n + 2) / 100))
+
+
+def remember(usual, label, score):
+    n, avg = usual.get(label, (0, 0.0))
+    usual[label] = [n + 1, avg + (score - avg) * max(0.1, 1 / (n + 1))]
+
+
+def rescale(tr, usual, label):
+    return {**tr, "rew": tr["rew"] / scale(usual, label)}
+
+
+def recorded(tr):
+    """Which robot a recording shows, and what it scored."""
+    label = from_stats(tr["ego"][0, STATE:STATE + STATS].tolist())["label"]
+    if "score" in tr:
+        return label, float(tr["score"])
+    # Older recordings lack the score. Rewards add up to it when alone; with opponents they only give the
+    # lead, so add up every rise of the lead instead (input 15, in hundreds, capped at 200 points).
+    rises = 100 * float(tr["ego"][:, 15].diff().clamp(min=0).sum())
+    return label, max(rises, 10 * float(tr["rew"].sum()))
 
 
 async def play(win, net, robot, seconds=175.0, driver=None, greedy=False, mode="singleplayer"):
@@ -102,6 +133,7 @@ async def play(win, net, robot, seconds=175.0, driver=None, greedy=False, mode="
     if len(tr["rew"]) < len(tr["act"]):
         tr["rew"].append(0.0)
     tr = {k: torch.stack([torch.as_tensor(x) for x in xs]) for k, xs in tr.items() if xs}
+    tr["score"] = torch.tensor(score)
     return tr, {"score": score, "opp": oppo, "alliance": al, "robot": robot["label"], "special": presses,
                 "fire_speed": round(float(np.mean(fire_speed)), 2) if fire_speed else None, "steps": ticks, "hz": round(ticks / max(1e-3, time.time() - t0), 1)}
 
@@ -123,10 +155,9 @@ def returns(tr):
 
 
 def widen(d):
-    """Older recordings lack newer inputs/buttons (special): those were simply off."""
-    for k, n in (("ego", EGO), ("act", live.S.ACT_DIM)):
-        d[k] = torch.nn.functional.pad(d[k], (0, n - d[k].shape[1]))
-    return d
+    """Older recordings lack newer inputs and buttons: fill in the robot's type; the buttons were off."""
+    return {**d, "ego": upgrade_ego(d["ego"]),
+            "act": torch.nn.functional.pad(d["act"], (0, live.S.ACT_DIM - d["act"].shape[1]))}
 
 
 def recordings(path):
@@ -193,14 +224,21 @@ class Learner:
     def __init__(self, name, fresh=False):
         self.name, self.path = name, RUNS / f"{name}.pt"
         self.net, self.opt = Policy().to(DEV), None
-        self.st = {"matches": 0, "updates": 0, "best": -1e9}
+        # usual: each robot's [matches, average score]; warm: updates left that only train the critic
+        self.st = {"matches": 0, "updates": 0, "best": -1e9, "usual": {}, "warm": 2}
         self.opt = torch.optim.Adam(self.net.parameters(), lr=1e-4, eps=1e-5)
         self.loaded = self.path.exists() and not fresh
         if self.loaded:
             ck = torch.load(self.path, map_location=DEV, weights_only=True)
-            self.net.load_state_dict(ck["net"]); self.st = ck["state"]
-            if ck.get("opt"):
+            self.net.load_state_dict(upgrade_net(ck["net"]))
+            self.st.update(ck["state"])                      # a file without "usual" re-learns its critic first
+            if ck.get("opt") and "usual" in ck["state"]:
                 self.opt.load_state_dict(ck["opt"])
+
+    def copy(self, base):
+        """Start as a specialist: everything the shared model knows, with its own counts."""
+        self.net.load_state_dict(base.net.state_dict())
+        self.st.update(usual=dict(base.st["usual"]), warm=base.st["warm"])
 
     def actor(self):
         net = Policy()
@@ -209,6 +247,11 @@ class Learner:
 
     def save(self, path=None, **extra):
         save(path or self.path, {"net": self.net.state_dict(), "opt": self.opt.state_dict(), "state": self.st, **extra})
+
+
+def special_name(robot):
+    """File name ending for one robot's own model: "-254", "-2910-V2", or nothing for the shared one."""
+    return "-" + robot["label"].replace(" ", "-") if robot else ""
 
 
 async def main(a):
@@ -232,10 +275,10 @@ async def main(a):
 
     async def solo_round(wins, net, driver=lambda: None):
         return usable(await asyncio.gather(*(
-            safe(w, play(w, net, pick(), a.seconds, driver())) for w in wins)))
+            safe(w, play(w, net, a.robot or pick(), a.seconds, driver())) for w in wins)))
 
     async def room_round(wins, net, n, driver=lambda: None):
-        bots = mirror(n)
+        bots = mirror(n, a.robot)
         code = await wins[0].host_room(bots[0])
         for w, b in zip(wins[1:n], bots[1:]):                # one at a time, so teams fill evenly
             await w.join_room(code, b)
@@ -246,14 +289,24 @@ async def main(a):
     async with async_playwright() as pw:
         wins = [await Window(pw, i).connect() for i in range(a.windows)]
         say({"window_gpus": [w.gpu for w in wins]})
-        solo, uni = (Learner(n, a.imitate or bool(a.demos)) for n in ("solo", "unified"))
+        kinds = ("solo", "unified") if a.mode == "both" else (a.mode,)
+        fresh = a.imitate or bool(a.demos)
+        solo, uni = (Learner(n + special_name(a.robot), fresh) for n in ("solo", "unified"))
+        for L, kind in ((solo, "solo"), (uni, "unified")):
+            if a.robot and kind in kinds and not L.loaded:
+                base = Learner(kind)
+                if not base.loaded:
+                    raise SystemExit(f"There is no {kind} model to specialise yet; train without --robot first.")
+                L.copy(base)
+                L.loaded = True
+                say({"model": L.name, "copied_from": kind})
 
         sizes = list(range(2, min(a.windows, 6) + 1))
         # Each new model first copies the driver. The unified one must also see it play among other
         # robots: shown solo matches only, it froze when anyone else was on the field.
         solo_demos, room_demos = [recordings(RUNS / f) for f in ("demos.pt", "room_demos.pt")]
         for L, saved, file in ((solo, solo_demos, "demos.pt"), (uni, room_demos, "room_demos.pt")):
-            if a.mode not in ("both", L.name) or L.loaded:
+            if ("solo" if L is solo else "unified") not in kinds or L.loaded:
                 continue
             n = a.demos if a.demos is not None else 0 if saved else 3
             for k in range(n):
@@ -262,7 +315,14 @@ async def main(a):
                 saved += [t for t, _ in got]
                 say({"model": L.name, "demo_scores": [[i["robot"], i["alliance"], i["score"]] for _, i in got], "hz": [i["hz"] for _, i in got]})
                 save(RUNS / file, saved)
-            say({"model": L.name, "imitation": imitate(L.net, saved if L is solo else solo_demos + saved)})
+            demos = []
+            for part in ([saved] if L is solo else [solo_demos, saved]):
+                usual = {}                                   # solo and room scores differ, so keep them apart
+                for t in part:
+                    remember(usual, *recorded(t))
+                demos += [rescale(t, usual, recorded(t)[0]) for t in part]
+            L.st["usual"] = usual
+            say({"model": L.name, "imitation": imitate(L.net, demos)})
             L.save()
 
         r = 0
@@ -281,7 +341,10 @@ async def main(a):
             if not got:
                 await asyncio.sleep(10)
                 continue
-            info = ppo(L.net, L.opt, [t for t, _ in got], critic_only=L.st["updates"] < 2)
+            info = ppo(L.net, L.opt, [rescale(t, L.st["usual"], i["robot"]) for t, i in got], critic_only=L.st["warm"] > 0)
+            L.st["warm"] = max(0, L.st["warm"] - 1)
+            for _, i in got:
+                remember(L.st["usual"], i["robot"], i["score"])
             L.st["updates"] += 1
             L.st["matches"] += len(got) if L is solo else 1
             scores = [i["score"] for _, i in got]
