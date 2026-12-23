@@ -64,24 +64,20 @@ def view_to_obs(view, local_id, robot, special=False, device="cpu"):
     for r in view["robots"]:
         robots[r["alliance"]].append(r)
     d = torch.device(device)
-    z = lambda *s: torch.zeros(*s, device=d)
-    pos, vel, yaw, hop = z(1, 6, 2), z(1, 6, 2), z(1, 6), z(1, 6)
-    stat, kind = z(1, 6, STATUS), z(1, 6, len(features(robot)))
     drivers = {x["robot"]: x for x in view.get("drivers") or []}
-    cap, active, me = torch.full((1, 6), 47.0, device=d), torch.zeros(1, 6, dtype=torch.bool, device=d), None
+    # Filled as plain lists and turned into tensors once: writing tensors cell by cell is slow.
+    place, stat, kind, playing, me = [[0.0] * 6 + [47.0]] * 6, [[0.0] * STATUS] * 6, [[0.0] * len(features(robot))] * 6, [False] * 6, None
     for base, al in ((0, "blue"), (3, "red")):
         rs = sorted(robots[al], key=lambda r: r["id"] != local_id)[:3]  # never drop ourselves
         for i, r in enumerate(rs, base):
-            pos[0, i] = torch.tensor([r["pos"][0], r["pos"][2]])
-            vel[0, i] = torch.tensor([r["vel"][0], r["vel"][2]])
-            yaw[0, i] = heading(r["quat"])
-            hop[0, i], cap[0, i] = r.get("hopperFuel") or 0, r.get("hopperCapacity") or 47
-            stat[0, i] = torch.tensor(status(r, drivers.get(r["id"])))
-            if r["team"] in BY_TEAM:
-                kind[0, i] = torch.tensor(BY_TEAM[r["team"]])
-            active[0, i] = True
+            place[i] = [r["pos"][0], r["pos"][2], r["vel"][0], r["vel"][2], heading(r["quat"]),
+                        r.get("hopperFuel") or 0, r.get("hopperCapacity") or 47]
+            stat[i], kind[i], playing[i] = status(r, drivers.get(r["id"])), BY_TEAM.get(r["team"], kind[i]), True
             if r["id"] == local_id:
                 me = i
+    many = lambda x: torch.tensor([x], dtype=torch.float32, device=d)
+    place, stat, kind, active = many(place), many(stat), many(kind), torch.tensor([playing], device=d)
+    pos, vel, (yaw, hop, cap) = place[..., :2], place[..., 2:4], place[..., 4:].unbind(-1)
     if me is None:
         raise ValueError("our robot is not in this match (spectating?)")
     side = torch.tensor([-1.0] * 3 + [1.0] * 3, device=d)
@@ -96,7 +92,7 @@ def view_to_obs(view, local_id, robot, special=False, device="cpu"):
     which = (torch.tensor([0], device=d), torch.tensor([me], device=d))
     return build_obs(pos, vel, yaw, hop, cap, active, side, team, score, hubs, phase,
                      torch.tensor([float(view["clock"])], device=d), p[None][..., [0, 2]], floor[None],
-                     z(1, 6), torch.full((1, 6), robot["speed"], device=d), which,
+                     torch.zeros(1, 6, device=d), torch.full((1, 6), robot["speed"], device=d), which,
                      torch.tensor(features(robot) + [float(special)], device=d), stat, kind)
 
 

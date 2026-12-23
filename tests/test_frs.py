@@ -281,3 +281,38 @@ def test_tracker_follows_balls_points_and_fouls():
     assert (r["shots"], r["passes"], r["accuracy"]) == (0, 1, None)
     assert b["phases"]["shift2"] == 12 and b["opp_phases"]["shift3"] == 5
     assert (b["fouls"], b["foul_points"], b["fouls_drawn"]) == (1, 5, 0) and (r["fouls"], r["foul_points_drawn"]) == (0, 5)
+
+
+def test_state_survives_the_trip_as_text():
+    import asyncio
+    import json
+
+    class Page:
+        reply = json.dumps(view(1, 1))
+        async def evaluate(self, js):
+            assert "JSON.stringify" in js                    # copying the object itself is about 8 times slower
+            return self.reply
+    w = Window(None)
+    w.page = Page()
+    assert asyncio.run(w.state()) == view(1, 1)
+    w.page.reply = None                                      # no match on screen
+    assert asyncio.run(w.state()) is None
+
+
+def test_pace_holds_the_rate_and_never_rushes_to_catch_up():
+    import asyncio
+    import time
+    from frs_ai.train import Pace
+
+    async def run(slow):
+        pace, at = Pace(20), []
+        for i in range(20):
+            if slow and i == 3:
+                await asyncio.sleep(0.4)                     # one very slow decision
+            await pace.wait()
+            at.append(time.perf_counter())
+        return at
+    at = asyncio.run(run(False))
+    assert 18 < 19 / (at[-1] - at[0]) < 22
+    at = asyncio.run(run(True))
+    assert at[-1] - at[3] > 0.7                              # the 16 after it still take their usual 0.05 s each

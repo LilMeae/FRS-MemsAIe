@@ -32,6 +32,18 @@ SCHEME = 2                                                  # raise this when ro
 DEV = torch.device("cuda" if torch.cuda.is_available() else "cpu")
 
 
+class Pace:
+    """Holds a loop to HZ on average. Windows wakes a sleeper late, so aim at fixed times, not fixed waits."""
+
+    def __init__(self, hz=HZ):
+        self.step, self.next = 1 / hz, time.perf_counter()
+
+    async def wait(self):
+        now = time.perf_counter()
+        self.next = max(self.next + self.step, now)          # after a slow decision, go on from here: no rush to catch up
+        await asyncio.sleep(self.next - now)
+
+
 def total(view, al):
     return float((view["score"].get(al) or {}).get("total") or 0)
 
@@ -102,10 +114,9 @@ async def play(win, net, robot, seconds=175.0, driver=None, greedy=False, mode="
     tr = {k: [] for k in ("ego", "oth", "grid", "act", "logp", "val", "rew")}
     prev, score, oppo, al, t0, ticks = None, 0.0, 0.0, None, time.time(), 0
     shooting, fire_speed, special, presses = False, [], live.Special(), 0
-    seen, my_id, over = Tracker(), None, False
+    seen, my_id, over, pace = Tracker(), None, False, Pace()
     try:
         while time.time() - t0 < seconds:
-            tick = time.time()
             v = await win.state()
             if not v or v["phase"] not in live.S.PHASE_ID:
                 if prev is not None:
@@ -144,7 +155,7 @@ async def play(win, net, robot, seconds=175.0, driver=None, greedy=False, mode="
             special.press(down)
             await win.send(live.action_to_input(a[0].tolist()), mode)
             ticks += 1
-            await asyncio.sleep(max(0.0, 1 / HZ - (time.time() - tick)))
+            await pace.wait()
     finally:
         await win.release()
     if len(tr["rew"]) < len(tr["act"]):

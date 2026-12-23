@@ -4,7 +4,7 @@
 Chrome window on frsim.com
    |  hook.js finds the game's live state
    v
-live.py + model.py   state -> observation -> network -> action    (up to 10 times a second)
+live.py + model.py   state -> observation -> network -> action    (10 times a second)
    |  browser.py puts the action into the game's own input
    v
 train.py             a round of matches -> rewards -> PPO update -> next round
@@ -68,7 +68,7 @@ One round takes about 3 minutes, because matches run in real time. Expect improv
 | `dashboard.html` | The last dashboard made |
 | `log.jsonl` | One line per update or error |
 
-In an update line, each entry in `scores` is robot, alliance, score, average speed while shooting (m/s) and number of special presses. `hz` is the slowest window's decisions per second.
+In an update line, each entry in `scores` is robot, alliance, score, average speed while shooting (m/s) and number of special presses. `hz` is the slowest window's decisions per second. The target is 10 (`HZ` in `train.py`); on a laptop with an i7-13650HX and an RTX 4060, short tests gave 10 with six solo matches and 8 in a 3v3. If yours is much lower, close other programs or use fewer windows.
 
 ## Limits
 

@@ -6,6 +6,7 @@ If the site shows a block or a human check we stop and say so; nothing here work
 from __future__ import annotations
 
 import asyncio
+import json
 import re
 import subprocess
 import urllib.request
@@ -35,19 +36,21 @@ GPU_JS = """() => {
 SOFTWARE = re.compile(r"swiftshader|llvmpipe|basic render|software|no webgl", re.I)
 FORBIDDEN = re.compile(r"ranked|save replay|sign in|buy|pass", re.I)
 
+# The state is sent as one JSON string: Playwright copies an object value by value, which took most of
+# each decision with 500 balls on the field. JSON has no undefined or NaN, hence `?? null` and `place`.
 STATE_JS = """() => {
+  const place = x => Number.isFinite(x) ? Math.round(x * 1e4) / 1e4 : -99;
   const g = window.__frsHook && window.__frsHook.findGame();
   if (!g || !g.view) return null;
   const v = g.view, f = v.fuel;
-  return {localId: g.localId, phase: v.phase, clock: v.clock, score: v.score, firstInactive: v.firstInactive,
+  return JSON.stringify({localId: g.localId ?? null, phase: v.phase ?? null, clock: v.clock, score: v.score, firstInactive: v.firstInactive ?? null,
     hubs: v.hubs && {blue: {active: v.hubs.blue.active}, red: {active: v.hubs.red.active}},
     robots: (v.robots || []).map(r => ({id: r.id, team: r.team, alliance: r.alliance, local: !!r.local,
-      pos: Array.from(r.pos), quat: Array.from(r.quat), vel: Array.from(r.vel), state: r.state,
-      hopperFuel: r.hopperFuel, hopperCapacity: r.hopperCapacity, rpm: r.drumRpm, firing: !!(r.gate && r.gate.open),
+      pos: Array.from(r.pos), quat: Array.from(r.quat), vel: Array.from(r.vel), state: r.state ?? null,
+      hopperFuel: r.hopperFuel ?? null, hopperCapacity: r.hopperCapacity ?? null, rpm: r.drumRpm ?? null, firing: !!(r.gate && r.gate.open),
       blocker: r.local && r.team === 1323 && r.parts ? Array.from(r.parts).slice(91, 98) : null})),
-    fuel: f && {count: f.count, pos: Array.from(f.pos), where: f.where ? Array.from(f.where) : null},
-    drivers: (v.drivers || []).map(d => ({robot: d.robot, fuel: d.fuel, fed: d.fed})),
-    input: g.input && {...g.input}};
+    fuel: f && {count: f.count, pos: Array.from(f.pos, place), where: f.where ? Array.from(f.where) : null},
+    drivers: (v.drivers || []).map(d => ({robot: d.robot, fuel: d.fuel ?? null, fed: d.fed ?? null}))});
 }"""
 
 INPUT_JS = """(a) => {
@@ -226,7 +229,8 @@ class Window:
         raise RuntimeError("button stayed disabled")
 
     async def state(self):
-        return await self.page.evaluate(STATE_JS)
+        s = await self.page.evaluate(STATE_JS)
+        return json.loads(s) if s else None
 
     async def send(self, inp, mode):
         check_mode(mode)
