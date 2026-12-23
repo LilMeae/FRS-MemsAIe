@@ -357,3 +357,40 @@ def test_pace_holds_the_rate_and_never_rushes_to_catch_up():
     assert 18 < 19 / (at[-1] - at[0]) < 22
     at = asyncio.run(run(True))
     assert at[-1] - at[3] > 0.7                              # the 16 after it still take their usual 0.05 s each
+
+
+def test_still_button_lets_go_of_the_sticks():
+    from frs_ai import field as S
+    go = live.action_to_input([1, .5, -1, 1, 1, 0, 0, 0, 0])
+    stay = live.action_to_input([1, .5, -1, 1, 1, 0, 0, 0, 1])
+    assert (go["x"], go["y"], go["turn"]) == (.5, 1, 1)
+    assert stay["x"] == stay["y"] == stay["turn"] == 0 and stay["score"] and stay["intake"]
+    assert len(S.BUTTONS) + 3 == S.ACT_DIM == S.STILL + 1
+
+
+def test_recordings_say_when_the_robot_stood_still():
+    from frs_ai.train import with_still
+    act = torch.tensor([[.05, 0, 0, 1, 1, 0, 0], [.5, 0, 0, 1, 1, 0, 0], [0, 0, .5, 1, 1, 0, 0]])
+    now = with_still(act)
+    assert now[:, -1].tolist() == [1, 0, 0] and now.shape == (3, 9) and with_still(now) is now
+    assert torch.equal(with_still(torch.cat([act, torch.ones(3, 1)], 1))[:, 7], torch.ones(3))     # the special is kept
+
+
+def test_an_older_model_learns_to_stand_still_and_changes_in_nothing_else():
+    from frs_ai import field as S
+    from frs_ai.model import upgrade_net
+    from frs_ai.train import DEV, teach_still
+    net = Policy()
+    old = {k: (v[:S.STILL] if k.startswith("pi.") else v).clone() for k, v in net.state_dict().items()}
+    net.load_state_dict(upgrade_net(old))
+    m = match([10.0] * 400)
+    m["ego"] = torch.randn(400, EGO)
+    m["act"] = torch.zeros(400, S.ACT_DIM)
+    m["act"][:, S.STILL] = (m["ego"][:, 0] > 0).float()
+    obs = m["ego"], m["oth"], m["grid"]
+    before, v0 = net(*obs)
+    assert (before[:, S.STILL] == -8).all()                  # never pressed until taught
+    assert teach_still(net.to(DEV), [m])["right"] > 0.9
+    after, v1 = net.cpu()(*obs)
+    assert torch.allclose(before[:, :S.STILL], after[:, :S.STILL], atol=1e-5) and torch.allclose(v0, v1, atol=1e-5)
+    assert (((after[:, S.STILL] > 0) == (m["act"][:, S.STILL] > .5)).float().mean()) > 0.9

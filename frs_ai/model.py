@@ -127,6 +127,10 @@ class Policy(nn.Module):
         nn.init.orthogonal_(self.v.weight, 1.0)
 
     def forward(self, ego, oth, grids):
+        h = self.hidden_state(ego, oth, grids)
+        return self.pi(h), self.v(h).squeeze(-1)
+
+    def hidden_state(self, ego, oth, grids):
         e = self.ego(ego)
         o = self.other(oth)
         present = oth[..., 0] > 0
@@ -135,8 +139,7 @@ class Policy(nn.Module):
         mean = (o * att[..., None]).sum(1)
         mx = torch.where(present[..., None], o, torch.zeros_like(o)).amax(1)
         g = self.cnn(torch.log1p(grids.float() / 16))
-        h = self.trunk(torch.cat([g, e, mean, mx], -1))
-        return self.pi(h), self.v(h).squeeze(-1)
+        return self.trunk(torch.cat([g, e, mean, mx], -1))
 
     def dist(self, out):
         std = self.log_std.clamp(-2.5, 0.3).exp()
@@ -171,13 +174,16 @@ def upgrade_ego(ego):
 
 
 def upgrade_net(net):
-    """Older models get the new inputs with zero weight: they play exactly as before, then learn to use them.
+    """Older models get new inputs with zero weight and new buttons unpressed: they play as before, then learn to use them.
 
     Returns the same object when there was nothing to change.
     """
     w, o = net["ego.0.weight"], net["other.0.weight"]
-    if w.shape[1] == EGO and o.shape[1] == OTHER:
+    pi, bias = net["pi.weight"], net["pi.bias"]
+    if w.shape[1] == EGO and o.shape[1] == OTHER and len(pi) == S.ACT_DIM:
         return net
+    new = S.ACT_DIM - len(pi)
+    net = {**net, "pi.weight": torch.cat([pi, pi.new_zeros(new, pi.shape[1])]), "pi.bias": torch.cat([bias, bias.new_full((new,), -8.0)])}
     if w.shape[1] == STATE + OLD_STATS + 1:                  # from before robot types
         cut = STATE + OLD_STATS
         w = torch.cat([w[:, :cut], w.new_zeros(len(w), STATS - OLD_STATS), w[:, cut:]], 1)

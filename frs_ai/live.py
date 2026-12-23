@@ -100,6 +100,8 @@ def action_to_input(a):
     a = [float(v) for v in a]
     c = lambda v: max(-1.0, min(1.0, v))
     on = lambda i: a[i] > 0.5
+    if len(a) > S.STILL and on(S.STILL):                    # exploring shakes the axes, so zero must be a choice of its own
+        a[:S.N_AXES] = [0.0] * S.N_AXES
     return {"x": c(a[1]), "y": c(a[0]), "turn": -c(a[2]), "intake": on(3), "score": on(4), "outtake": on(5),
             "climb": on(6), "block": on(7), "stow": False, "hood": False, "fieldRelative": True}
 

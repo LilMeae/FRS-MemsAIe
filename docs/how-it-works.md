@@ -28,7 +28,9 @@ Other robots go through an attention layer, so one model handles any number of t
 
 ## What it does
 
-Three axes (forward, right, turn) from -1 to 1, and five buttons: intake, score, outtake, climb and robot special. The special is a toggle: each new press switches it. What it does, if anything, depends on the robot.
+Three axes (forward, right, turn) from -1 to 1, and six buttons: intake, score, outtake, climb, robot special and still. The special is a toggle: each new press switches it. What it does, if anything, depends on the robot.
+
+**Still** lets go of all three axes. While training, the axes are shaken a little to try things out, so without this button a robot could never stand still to shoot. In recordings it counts as pressed when nobody touched the axes. Models from before it was added are taught it from the saved recordings when training starts; the rest of what they know stays the same.
 
 ## What it is rewarded for
 
@@ -68,7 +70,7 @@ Some robots usually score ten times as much as others. Rewards are divided by th
 1. **Demonstrations.** A simple hand-written driver (`driver.py`) plays, and each new model learns to copy it, so it starts out able to play. The solo model copies solo matches. The unified model copies those and private-room matches; without the second kind it froze as soon as another robot was on the field.
 2. **PPO.** The network plays, and updates after every round. Solo rounds and private-room rounds alternate. The first two updates of each model train only its score prediction.
 
-Every match uses a random robot, except the banned one. In room matches between bots everyone drives the same robot (a mirror), so results reflect driving and not the robot.
+Every match uses a random robot, except the banned one. In room matches between bots everyone drives the same robot (a mirror), so results reflect driving and not the robot. Room rounds go through 1v1, 2v1, 2v2, 3v2 and 3v3 in turn, as far as there are windows, so the uneven ones are intended: the model has to cope with any number of robots.
 
 One round takes about 3 minutes, because matches run in real time. Expect improvement over hours and days, not minutes.
 

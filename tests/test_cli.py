@@ -94,6 +94,7 @@ def test_new_models_learn_from_the_right_demonstrations(monkeypatch, tmp_path):
     monkeypatch.setattr(train, "Window", Win)
     monkeypatch.setattr(train, "play", play)
     monkeypatch.setattr(train, "imitate", imitate)
+    monkeypatch.setattr(train, "teach_still", lambda *x: {})
     monkeypatch.setattr(train, "RUNS", tmp_path)
     args = cli.parser().parse_args(["train", "--windows", "2", "--rounds", "0"])
     asyncio.run(train.main(args))
@@ -167,7 +168,7 @@ def test_specialists_copy_the_shared_model_and_leave_it_alone(monkeypatch, tmp_p
         used.append(robot["label"])
         n = 128
         return ({"ego": torch.randn(n, EGO), "oth": torch.zeros(n, 5, OTHER), "grid": torch.zeros(n, 2, 16, 32, dtype=torch.uint8),
-                 "act": torch.zeros(n, 8), "logp": torch.zeros(n), "val": torch.zeros(n), "rew": torch.rand(n)},
+                 "act": torch.zeros(n, train.live.S.ACT_DIM), "logp": torch.zeros(n), "val": torch.zeros(n), "rew": torch.rand(n)},
                 {"robot": robot["label"], "alliance": "blue", "score": 50.0, "hz": 9, "fire_speed": None, "special": 0})
     for m in (train, play):
         monkeypatch.setattr(m, "RUNS", tmp_path)

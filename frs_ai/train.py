@@ -178,7 +178,7 @@ async def play(win, net, robot, seconds=175.0, driver=None, greedy=False, mode="
             with torch.no_grad():
                 a, lp, val = net.act(*obs, greedy=greedy)
             if driver is not None:
-                a, lp = torch.tensor([driver.act(v, me)], dtype=torch.float32), torch.zeros(1)
+                a, lp = with_still(torch.tensor([driver.act(v, me)], dtype=torch.float32)), torch.zeros(1)
             for k, o in zip(("ego", "oth", "grid"), obs):
                 tr[k].append(o[0])
             tr["act"].append(a[0]); tr["logp"].append((lp if lp is not None else torch.zeros(1))[0]); tr["val"].append(val[0])
@@ -219,10 +219,18 @@ def returns(tr):
     return out
 
 
+def with_still(act):
+    """Add the "still" button to recorded actions: pressed when all three axes were let go."""
+    if act.shape[1] > live.S.STILL:
+        return act
+    act = torch.nn.functional.pad(act, (0, live.S.STILL - act.shape[1]))              # older buttons were off
+    return torch.cat([act, (act[:, :live.S.N_AXES].abs().amax(1, keepdim=True) < 0.1).to(act.dtype)], 1)
+
+
 def widen(d):
-    """Older recordings lack newer inputs and buttons: fill in the robot's type; the buttons were off."""
+    """Older recordings lack newer inputs and buttons: fill in what can be told."""
     return {**d, "ego": upgrade_ego(d["ego"]), "oth": widen_to(d["oth"], OTHER),
-            "act": torch.nn.functional.pad(d["act"], (0, live.S.ACT_DIM - d["act"].shape[1]))}
+            "act": with_still(d["act"])}
 
 
 def recordings(path):
@@ -273,9 +281,41 @@ def unlike(net, people, n=256):
     i = torch.randint(len(people["act"]), (n,))
     ego, oth, grid, act = (people[k][i].to(DEV) for k in ("ego", "oth", "grid", "act"))
     out, _ = net(ego, oth, grid)
-    # The last button, the robot special, leaves no trace in replays, so nothing is learned about it.
+    # The robot special leaves no trace in replays, so nothing is learned about it.
+    seen = [3, 4, 5, 6, live.S.STILL]
     return ((torch.tanh(out[:, :3]) - act[:, :3]) ** 2).mean() \
-        + torch.nn.functional.binary_cross_entropy_with_logits(out[:, 3:7], act[:, 3:7])
+        + torch.nn.functional.binary_cross_entropy_with_logits(out[:, seen], act[:, seen])
+
+
+def teach_still(net, demos, people=(), steps=400):
+    """Show a model when to press "still". Nothing else about the model changes.
+
+    In recordings a robot standing still is already at rest. Learned as it is, that becomes "press it once
+    stopped", which a robot shaken by exploring never is. So each match is also shown with some drift added.
+    """
+    h, y, w = [], [], []
+    for part, share in ((demos, 1 - PEOPLE if people else 1.0), (people, PEOPLE if demos else 1.0)):
+        n = sum(len(t["act"]) for t in part)
+        for t in part:
+            for drift in (0.0, 0.15, 0.15):                  # in 5 m/s, as the network sees speed
+                ego = t["ego"].clone()
+                ego[:, 4:6] += drift * torch.randn(len(ego), 2)
+                with torch.no_grad():
+                    h.append(net.hidden_state(ego.to(DEV), t["oth"].to(DEV), t["grid"].to(DEV)))
+                y.append(t["act"][:, live.S.STILL].to(DEV)); w.append(torch.full((len(ego),), share / n / 3, device=DEV))
+    h, y, w = torch.cat(h), torch.cat(y), torch.cat(w)
+    mid, spread = h.mean(0), h.std(0) + 1e-3                 # evened out, so that it learns quickly
+    x = (h - mid) / spread
+    row, bias = torch.zeros(x.shape[1], device=DEV, requires_grad=True), torch.zeros((), device=DEV, requires_grad=True)
+    opt = torch.optim.Adam([row, bias], lr=0.02)
+    for _ in range(steps):
+        loss = (w * torch.nn.functional.binary_cross_entropy_with_logits(x @ row + bias, y, reduction="none")).sum() + 1e-4 * (row ** 2).sum()
+        opt.zero_grad(); loss.backward(); opt.step()
+    with torch.no_grad():
+        net.pi.weight[live.S.STILL] = row / spread
+        net.pi.bias[live.S.STILL] = bias - (row / spread * mid).sum()
+        right = (((x @ row + bias) > 0) == (y > 0.5)).float()
+        return {"samples": len(y), "right": round((w * right).sum().item(), 3)}
 
 
 def ppo(net, opt, trs, epochs=6, critic_only=False, people=None, pull=0.0):
@@ -318,10 +358,12 @@ class Learner:
         # usual: each robot's [matches, average score]; warm: updates left that only train the critic
         self.st = {"matches": 0, "updates": 0, "best": -1e9, "usual": {}, "warm": 2, "scheme": SCHEME}
         self.opt = torch.optim.Adam(self.net.parameters(), lr=1e-4, eps=1e-5)
+        self.knows_still = True
         self.loaded = self.path.exists() and not fresh
         if self.loaded:
             ck = torch.load(self.path, map_location=DEV, weights_only=True)
             net = upgrade_net(ck["net"])
+            self.knows_still = len(ck["net"]["pi.bias"]) > live.S.STILL
             self.net.load_state_dict(net)
             self.st.update({"scheme": 1, **ck["state"]})     # a file without "usual" re-learns its critic first
             if self.st["scheme"] != SCHEME:
@@ -334,6 +376,7 @@ class Learner:
         """Start as a specialist: everything the shared model knows, with its own counts."""
         self.net.load_state_dict(base.net.state_dict())
         self.st.update(usual=dict(base.st["usual"]), warm=base.st["warm"])
+        self.knows_still = base.knows_still
 
     def actor(self):
         net = Policy()
@@ -436,6 +479,11 @@ async def main(a):
         # Each new model first copies the driver. The unified one must also see it play among other
         # robots: shown solo matches only, it froze when anyone else was on the field.
         solo_demos, room_demos = [recordings(RUNS / f) for f in ("demos.pt", "room_demos.pt")]
+        for L, shown in ((solo, solo_demos), (uni, solo_demos + room_demos)):
+            theirs = sum(people.get(L.name, ()), [])
+            if L.name in people and L.loaded and not L.knows_still and (shown or theirs):
+                say({"model": L.name, "learned_to_stand_still": teach_still(L.net, shown, theirs)})
+                L.save()
         for L, saved, file in ((solo, solo_demos, "demos.pt"), (uni, room_demos, "room_demos.pt")):
             if ("solo" if L is solo else "unified") not in kinds or L.loaded:
                 continue
@@ -468,7 +516,7 @@ async def main(a):
                 for t in part:
                     remember(usual, *recorded(t))
                 theirs += [rescale(t, usual, recorded(t)[0]) for t in part]
-            say({"model": L.name, "imitation": imitate(L.net, demos, people=theirs)})
+            say({"model": L.name, "imitation": imitate(L.net, demos, people=theirs), "learned_to_stand_still": teach_still(L.net, demos, theirs)})
             L.save()
 
         r = 0
