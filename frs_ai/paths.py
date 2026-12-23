@@ -5,6 +5,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 RUNS, STATE = ROOT / "runs", ROOT / "state"
+REPLAYS = ROOT / "replays"               # matches by people; the converted ones are in replays/ready
 
 
 def chrome():

@@ -57,9 +57,33 @@ Asks training to finish its current matches (up to 3 minutes), save and exit. Ct
 
 ## wipe
 
-Clears all models (specialists too), demonstrations, logs and match stats, so the next `train` starts from zero, beginning with new demonstrations. Use it after changing rewards or anything else that makes earlier training misleading.
+Clears all models (specialists too), demonstrations, logs and match stats, so the next `train` starts from zero, beginning with new demonstrations. Matches by people (the `replays` folder) are kept. Use it after changing rewards or anything else that makes earlier training misleading.
 
 Files are moved to `runs/old/<date and time>`; move them back to undo it. `--delete` erases them for good instead, after you type `delete` to confirm; earlier copies in `runs/old` are left alone. It refuses to run while any training is running on the computer.
+
+## replays
+
+Turns replays saved from frsim.com (`.frcreplay`, any number of robots) into matches the AI learns from. Put the files in the `replays` folder, or name files or folders:
+
+```
+frs-ai replays "C:\Users\you\Downloads"
+```
+
+| Option | Default | Meaning |
+|---|---|---|
+| `--driver NAME` | everyone | Learn only from this driver; repeat for more. Otherwise every robot in a room match counts, opponents too |
+
+It takes 2-10 seconds a file and prints what it did with each robot. Skipped: matches under a minute, robots that were idle for over half the match, and robots the bots never use. Converting a file twice does not count it twice. To forget a match, delete its file in `replays/ready`.
+
+The next `train` uses them by itself (see [How it works](how-it-works.md#matches-by-people)). `train --imitate` also restarts the models from all demonstrations, which gives people's matches the most influence.
+
+Ask the drivers before using their matches. The `replays` folder is never committed: replay files hold driver names. The converted ones do not.
+
+## record
+
+Opens a Chrome window for you to play in: singleplayer or any room, from the main menu. Every finished match is saved for training. Close the window or press Ctrl+C to stop; `--matches N` stops after N.
+
+This is better than a replay, because your real inputs are saved, not worked out. Field-relative driving must be on. Ranked matches, matches left early and matches spent mostly idle are not saved.
 
 ## play
 

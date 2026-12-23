@@ -86,7 +86,7 @@ def test_new_models_learn_from_the_right_demonstrations(monkeypatch, tmp_path):
         return ({"rew": torch.full((200,), float(mode == "private_room")), "ego": torch.zeros(200, EGO), "act": torch.zeros(200, train.live.S.ACT_DIM), "oth": torch.zeros(200, 5, OTHER)},
                 {"robot": "254", "alliance": "blue", "score": 1.0, "hz": 9})
 
-    def imitate(net, demos):
+    def imitate(net, demos, people=()):
         kinds = {bool(d["rew"][0]) for d in demos}
         copied["unified" if True in kinds else "solo"] = kinds
         return {}

@@ -56,6 +56,29 @@ Every match uses a random robot, except the banned one. In room matches between 
 
 One round takes about 3 minutes, because matches run in real time. Expect improvement over hours and days, not minutes.
 
+
+## Matches by people
+
+Replay files and recorded matches (`frs-ai replays`, `frs-ai record`) are used in two ways:
+
+- **A new model** copies them along with the hand-written driver's matches. People's matches make up three quarters of the lessons, repeated up to 10 times if there are few.
+- **During training** every update also pulls the model a little towards what people did. The pull halves every 100 updates, so later the AI's own results decide.
+
+The solo model learns from solo matches. The unified model copies both, and is pulled towards room matches if there are any. A specialist uses only matches with its own robot.
+
+A replay file holds where everything was 30 times a second, but not what the driver pressed. That is worked out from the motion:
+
+| Input | How |
+|---|---|
+| Driving direction, turning | From the motion; in open field this comes back almost exactly |
+| How far the stick was pushed | Roughly, from the speed |
+| Score button | From the shooter opening, starting 0.3 s earlier |
+| Climb | The 3 seconds before tower points. Not yet checked on a match with a climb |
+| Intake | Taken as always held |
+| Outtake, robot special | Not visible, so never learned from replays |
+
+A robot pushing without moving, for example when pinned, looks as if nothing was pressed. Recorded matches have none of these gaps.
+
 ## Files it writes (`runs/`)
 
 | File | Contents |

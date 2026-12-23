@@ -54,6 +54,8 @@ They pick a robot, ready up and wait for you to start. This works while training
 | `check` | Checks Python, the GPU, Chrome and saved models |
 | `train` | Trains until stopped |
 | `train --robot 254` | Trains a specialist copy for one robot |
+| `replays` | Turns frsim replay files into training matches |
+| `record` | Records matches you play yourself, for the AI to learn from |
 | `status` | Shows progress and recent errors; add `--robots` for every robot |
 | `dashboard` | Opens charts of every stat, for all robots or one |
 | `stop` | Finishes the current matches, saves and exits |

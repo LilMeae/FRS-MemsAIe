@@ -3,6 +3,9 @@ state/
 # Models, recordings and logs
 runs/
 logs/
+# Matches by people: they hold driver names and are not ours to publish.
+replays/
+*.frcreplay
 *.pt
 __pycache__/
 .pytest_cache/

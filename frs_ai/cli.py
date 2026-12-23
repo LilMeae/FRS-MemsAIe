@@ -11,7 +11,7 @@ import time
 import webbrowser
 from pathlib import Path
 
-from .paths import ROOT, RUNS, chrome
+from .paths import REPLAYS, ROOT, RUNS, chrome
 from .robots import ALL, BANNED, POOL, pick
 
 LOCK_PORT = 9332                        # held while training runs; the system frees it even after a crash
@@ -221,6 +221,37 @@ def cmd_join(a):
     asyncio.run(join([a.model] if a.model else ["unified", "solo"], a.code, bots, a.wait, bool(a.model)))
 
 
+def cmd_record(a):
+    from .human import record
+    asyncio.run(record(a.matches))
+
+
+def cmd_replays(a):
+    """Turn replay files into demonstrations. Files already converted are quick to do again and never count twice."""
+    from .human import convert
+    from .replay import BadReplay
+    REPLAYS.mkdir(exist_ok=True)
+    files = []
+    for p in a.paths or [REPLAYS]:
+        if not p.exists():
+            raise SystemExit(f"{p} does not exist.")
+        files += sorted(p.glob("*.frcreplay")) if p.is_dir() else [p]
+    if not files:
+        raise SystemExit(f"No .frcreplay files. Put them in {REPLAYS}, or name files or folders.")
+    drivers, used = {d.lower() for d in a.driver or []}, 0
+    for p in files:
+        print(p.name)
+        try:
+            for r in convert(p, drivers):
+                used += "skipped" not in r
+                what = "skipped: " + r["skipped"] if "skipped" in r else f"{r['scored']} balls scored, {r['passed']} passed, alliance score {r['score']}"
+                print(f"  {r['teams']:5}{r['alliance']:5}{r['robot']:9}{r['driver'][:20]:21}{what}")
+        except BadReplay as e:
+            print(f"  not used: {e}")
+    ready = len(list((REPLAYS / "ready").glob("*.pt")))
+    print(f"{used} robot matches converted; {ready} by people are ready for training.")
+
+
 def history():
     """Every robot's every match, oldest first. Updates from before stats were recorded still give scores."""
     old = []
@@ -300,6 +331,11 @@ def parser():
     add("stop", cmd_stop, "stop training after the current matches")
     s = add("wipe", cmd_wipe, "clear all models and training data, to start from zero")
     s.add_argument("--delete", action="store_true", help="erase the files for good instead of moving them to runs/old (asks first)")
+    s = add("record", cmd_record, "record matches you play yourself, for the AI to learn from")
+    s.add_argument("--matches", type=count(1, 1000), help="stop after this many (default: when you close the window)")
+    s = add("replays", cmd_replays, "turn frsim replay files into training matches")
+    s.add_argument("paths", type=Path, nargs="*", help="files or folders (default: the replays folder)")
+    s.add_argument("--driver", action="append", help="learn only from this driver name; repeat for more (default: everyone)")
     s = add("status", cmd_status, "show training progress")
     s.add_argument("--robots", action="store_true", help="also list every robot")
     s = add("dashboard", cmd_dashboard, "open charts of every stat, for all robots or one")

@@ -28,6 +28,8 @@ HZ = 10.0
 GAMMA, LAM = 0.997, 0.95
 HOLD, MOVE_COST = 0.15, 1.0                                 # in points; see reward()
 WIN_BONUS = 2.0                                             # a fifth of the robot's usual score; see rescale()
+PEOPLE = 0.75                                               # share of the copying that goes to matches by people, if any
+PULL, FADE = 0.1, 100                                       # training's pull towards them, halved every FADE updates
 SCHEME = 2                                                  # raise this when room rewards change
 DEV = torch.device("cuda" if torch.cuda.is_available() else "cpu")
 
@@ -195,13 +197,22 @@ def recordings(path):
     return [widen(d) for d in torch.load(path, weights_only=True)] if path.exists() else []
 
 
-def imitate(net, demos, epochs=30):
-    """Copy the driver's choices, and teach the critic what they led to."""
+def imitate(net, demos, epochs=30, people=()):
+    """Copy the choices in the recordings, and teach the critic what they led to.
+
+    People play much better than the hand-written driver but there are fewer of their matches, so
+    those are repeated until they make up PEOPLE of the lessons.
+    """
+    n, demos = sum(len(d["act"]) for d in demos), [*demos, *people]
     D = {k: torch.cat([d[k] for d in demos]).to(DEV) for k in ("ego", "oth", "grid", "act")}
     R = torch.cat([returns(d) for d in demos]).to(DEV)
+    order = torch.randperm(len(R), device=DEV)
+    test, train = order[:len(R) // 10], order[len(R) // 10:]
+    theirs, ours = train[train >= n], train[train < n]
+    if len(theirs) and len(ours):
+        times = PEOPLE / (1 - PEOPLE) * len(ours) / len(theirs)
+        train = torch.cat([ours, theirs.repeat(max(1, min(10, round(times))))])
     n = len(R)
-    order = torch.randperm(n, device=DEV)
-    test, train = order[:n // 10], order[n // 10:]
     opt = torch.optim.Adam(net.parameters(), lr=5e-4)
     bce = torch.nn.functional.binary_cross_entropy_with_logits
 
@@ -220,7 +231,22 @@ def imitate(net, demos, epochs=30):
         return {"samples": n, "train_loss": round(loss(train[:4096]).item(), 4), "test_loss": round(loss(test).item(), 4)}
 
 
-def ppo(net, opt, trs, epochs=6, critic_only=False):
+def stack(trs):
+    """Matches by people, ready for `ppo` to draw from."""
+    return {k: torch.cat([t[k] for t in trs]) for k in ("ego", "oth", "grid", "act")} if trs else None
+
+
+def unlike(net, people, n=256):
+    """How far the network is from what people did, on a random handful of their decisions."""
+    i = torch.randint(len(people["act"]), (n,))
+    ego, oth, grid, act = (people[k][i].to(DEV) for k in ("ego", "oth", "grid", "act"))
+    out, _ = net(ego, oth, grid)
+    # The last button, the robot special, leaves no trace in replays, so nothing is learned about it.
+    return ((torch.tanh(out[:, :3]) - act[:, :3]) ** 2).mean() \
+        + torch.nn.functional.binary_cross_entropy_with_logits(out[:, 3:7], act[:, 3:7])
+
+
+def ppo(net, opt, trs, epochs=6, critic_only=False, people=None, pull=0.0):
     B = {k: torch.cat([t[k] for t in trs]).to(DEV) for k in ("ego", "oth", "grid", "act", "logp")}
     g = [gae(t) for t in trs]
     adv, ret = torch.cat([a for a, _ in g]).to(DEV), torch.cat([r for _, r in g]).to(DEV)
@@ -236,6 +262,8 @@ def ppo(net, opt, trs, epochs=6, critic_only=False):
             pg = -torch.min(lr.exp() * adv[mb], lr.exp().clamp(0.85, 1.15) * adv[mb]).mean()
             ent = ax.entropy().sum(-1).mean() + bt.entropy().sum(-1).mean()
             loss = 0.5 * vl if critic_only else pg + 0.5 * vl - 0.001 * ent
+            if people and pull and not critic_only:
+                loss = loss + pull * unlike(net, people)
             opt.zero_grad(); loss.backward()
             torch.nn.utils.clip_grad_norm_(net.parameters(), 0.5)
             opt.step()
@@ -287,6 +315,14 @@ class Learner:
 def special_name(robot):
     """File name ending for one robot's own model: "-254", "-2910-V2", or nothing for the shared one."""
     return "-" + robot["label"].replace(" ", "-") if robot else ""
+
+
+def by_people(name, robot):
+    """Matches by people that suit this model. The unified model learns to play alone from solo ones too."""
+    from .human import load                                  # it needs this module
+    label = robot["label"] if robot else None
+    room = load(room=True, label=label) if name == "unified" else []
+    return load(room=False, label=label), room
 
 
 async def main(a):
@@ -355,6 +391,11 @@ async def main(a):
                 say({"model": L.name, "copied_from": kind})
 
         sizes = list(range(2, min(a.windows, 6) + 1))
+        people = {L.name: by_people(kind, a.robot) for L, kind in ((solo, "solo"), (uni, "unified")) if kind in kinds}
+        pulls = {name: stack(room or alone) for name, (alone, room) in people.items()}
+        for name, (alone, room) in people.items():
+            if alone or room:
+                say({"model": name, "matches_by_people": {"solo": len(alone), "room": len(room)}})
         # Each new model first copies the driver. The unified one must also see it play among other
         # robots: shown solo matches only, it froze when anyone else was on the field.
         solo_demos, room_demos = [recordings(RUNS / f) for f in ("demos.pt", "room_demos.pt")]
@@ -378,7 +419,13 @@ async def main(a):
                     remember(usual, *recorded(t))
                 demos += [rescale(t, usual, recorded(t)[0]) for t in part]
             L.st["usual"] = usual
-            say({"model": L.name, "imitation": imitate(L.net, demos)})
+            theirs = []
+            for part in people[L.name]:                      # their scores are far higher, so weigh them apart
+                usual = {}
+                for t in part:
+                    remember(usual, *recorded(t))
+                theirs += [rescale(t, usual, recorded(t)[0]) for t in part]
+            say({"model": L.name, "imitation": imitate(L.net, demos, people=theirs)})
             L.save()
 
         r = 0
@@ -399,7 +446,9 @@ async def main(a):
             if not got:
                 await asyncio.sleep(10)
                 continue
-            info = ppo(L.net, L.opt, [rescale(t, L.st["usual"], i["robot"]) for t, i in got], critic_only=L.st["warm"] > 0)
+            info = ppo(L.net, L.opt, [rescale(t, L.st["usual"], i["robot"]) for t, i in got], critic_only=L.st["warm"] > 0,
+                       people=pulls[L.name], pull=PULL * 0.5 ** (L.st.get("pulled", 0) / FADE))
+            L.st["pulled"] = L.st.get("pulled", 0) + (pulls[L.name] is not None and L.st["warm"] == 0)
             L.st["warm"] = max(0, L.st["warm"] - 1)
             for _, i in got:
                 remember(L.st["usual"], i["robot"], i["score"])

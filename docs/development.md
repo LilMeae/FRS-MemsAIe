@@ -13,6 +13,8 @@
 | `frs_ai/model.py` | Observation layout and the network |
 | `frs_ai/stats.py` | What each robot is doing, and match statistics (accuracy, fouls, points per period) |
 | `frs_ai/dashboard.html` | The stats page; `frs-ai dashboard` fills in the data |
+| `frs_ai/replay.py` | Reads `.frcreplay` files and works out the drivers' inputs |
+| `frs_ai/human.py` | Matches by people as demonstrations: converting, recording, loading |
 | `frs_ai/driver.py` | Hand-written driver for demonstrations |
 | `frs_ai/robots.py`, `robots.json` | Robot list, stats and the banned robot |
 | `frs_ai/field.py` | Field measurements, match phases, list of actions |
