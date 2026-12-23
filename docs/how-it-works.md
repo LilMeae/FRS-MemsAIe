@@ -33,7 +33,7 @@ Three axes (forward, right, turn) from -1 to 1, and seven buttons: intake, score
 | Robot | Special |
 |---|---|
 | 1678, 498, 5460 | Extends the hopper: from 55, 42 and 48 balls to 77, 67 and 69. The game always gives the larger number, so the AI is given the real one |
-| 2910 V1, 5000 | Swaps the intake in use from the left side to the right. "Heading" and the close-up fuel map follow that intake |
+| 5000 (and 2910 V1, which the AI only meets as somebody else's robot) | Swaps the intake in use from the left side to the right. "Heading" and the close-up fuel map follow that intake |
 | 1323 | Raises a panel that blocks shots. It folds while the intake is down, so a press also lets go of Intake for three seconds |
 
 New models are taught to keep an extendable hopper extended, and copy the driver on which side to use. When to raise the blocker is left to training. For other robots the special does nothing the AI knows of. Opponents' specials are read from their moving parts, or for a hopper from how much it holds.

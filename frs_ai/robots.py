@@ -4,7 +4,7 @@ import random
 from pathlib import Path
 
 ALL = json.loads((Path(__file__).parent / "robots.json").read_text(encoding="utf8"))
-BANNED = {"7415 B"}                     # excluded by request; it also has no shooter
+BANNED = {"7415 B", "2056 V1", "341", "2910 V1"}     # excluded by request: no shooter, or a hopper of 1 to 16 balls
 POOL = [r for r in ALL if r["label"] not in BANNED]
 
 

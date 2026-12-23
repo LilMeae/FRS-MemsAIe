@@ -111,7 +111,7 @@ def progress(ups):
 
 def by_type(ups):
     """One line per robot type. Each robot is compared only with itself, so strong ones don't hide weak ones."""
-    seen, kinds = progress(ups), {r["label"]: r["type"] for r in POOL}
+    seen, kinds = progress(ups), {r["label"]: r["type"] for r in ALL}
     out = []
     for kind in ("turret", "dumper"):
         mine = {k: v for k, v in seen.items() if kinds.get(k) == kind}
@@ -210,7 +210,7 @@ def cmd_status(a):
         for m in ups:
             if ups[m]:
                 print(f"\n{m}\n{'robot':10}{'type':8}{'matches':>8}{'earlier':>9}{'later':>7}")
-                kinds, show = {r["label"]: r["type"] for r in POOL}, lambda x: "-" if x is None else f"{x:.0f}"
+                kinds, show = {r["label"]: r["type"] for r in ALL}, lambda x: "-" if x is None else f"{x:.0f}"
                 for name, (n, early, late) in sorted(progress(ups[m]).items(), key=lambda x: -x[1][0]):
                     print(f"{name:10}{kinds.get(name, '?'):8}{n:8}{show(early):>9}{show(late):>7}")
         print()

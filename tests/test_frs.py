@@ -69,10 +69,10 @@ def test_driver_outputs_are_valid():
         assert len(a) == 8 and all(-1 <= x <= 1 for x in a)
 
 
-def test_random_robots_never_include_the_excluded_one():
-    assert len(ALL) == 35 and len(POOL) == 34 and "7415 B" in BANNED
+def test_random_robots_never_include_the_excluded_ones():
+    assert len(ALL) == 35 and len(POOL) == 31 and BANNED == {"7415 B", "2056 V1", "341", "2910 V1"}
     seen = {pick()["label"] for _ in range(3000)}
-    assert "7415 B" not in seen and len(seen) == 34
+    assert not seen & BANNED and len(seen) == 31
 
 
 def bot(som):

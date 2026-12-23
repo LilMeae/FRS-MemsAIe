@@ -105,12 +105,12 @@ def convert(path, drivers=None):
 
 
 def load(room=None, label=None):
-    """Every match by people. room: only room matches (True) or solo (False); label: only this robot."""
+    """Every match by people, but for excluded robots. room: only room matches (True) or solo (False); label: only this robot."""
     from .train import recorded
     out = []
     for p in sorted((REPLAYS / "ready").glob("*.pt")):
         tr = widen(torch.load(p, weights_only=True))
-        if tells_side(tr) and (room is None or bool(tr["room"]) == room) and (label is None or recorded(tr)[0] == label):
+        if recorded(tr)[0] not in BANNED and tells_side(tr) and (room is None or bool(tr["room"]) == room) and (label is None or recorded(tr)[0] == label):
             out.append(tr)
     return out
 
