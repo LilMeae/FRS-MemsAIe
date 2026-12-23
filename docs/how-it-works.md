@@ -14,21 +14,29 @@ train.py             a round of matches -> rewards -> PPO update -> next round
 
 The network always sees the field as the blue alliance; red robots get a view rotated by 180 degrees.
 
-- **Itself (54 numbers):** position, heading, speed, fuel held, direction to the hub, which hubs are active, score difference, clock and match phase; its robot's stats and type (turret or dumper, shooting direction, height, lanes, feeding range, climb level); whether its special is on; what it is doing, its shooter, and how much it has scored and passed; whether its intake is pulled in
-- **Every other robot (46 numbers each), teammate or opponent:**
+- **Itself (57 numbers):** position, heading, speed, fuel held, direction to the hub, which hubs are active, score difference, clock and match phase; its robot's stats and type (turret or dumper, shooting direction, height, lanes, feeding range, climb level); whether its special is on; what it is doing, its shooter, and how much it has scored and passed; whether its intake is pulled in; what its special does
+- **Every other robot (50 numbers each), teammate or opponent:**
   - *Place:* position on the field, and relative to itself both as seen on the field and in front of or beside it; heading; distance; whether they are touching
   - *Motion:* speed, relative velocity, and how fast it is closing in
   - *Load:* fuel held, how full it is, whether it is full
   - *Action:* shooting, aiming, passing or outtaking, intaking, climbing, idle or disabled; whether its shooter is firing now; flywheel speed
   - *Scoring:* balls scored and passed so far, whether it is in its own scoring zone, distance to its hub, whether its hub is active
-  - *Type:* the same stats and type it knows about itself
+  - *Type:* the same stats and type it knows about itself, what its special does and whether it is on
 - **Fuel on the floor:** two 32x16 maps, one of the whole field and one close-up in front of and around the robot
 
 Other robots go through an attention layer, so one model handles any number of them.
 
 ## What it does
 
-Three axes (forward, right, turn) from -1 to 1, and seven buttons: intake, score, outtake, climb, robot special, still and stow. The special is a toggle: each new press switches it. What it does, if anything, depends on the robot.
+Three axes (forward, right, turn) from -1 to 1, and seven buttons: intake, score, outtake, climb, robot special, still and stow. The special is a toggle: each new press switches it. What it does depends on the robot. Measured in live matches (`robots.py`):
+
+| Robot | Special |
+|---|---|
+| 1678, 498, 5460 | Extends the hopper: from 55, 42 and 48 balls to 77, 67 and 69. The game always gives the larger number, so the AI is given the real one |
+| 2910 V1, 5000 | Swaps the intake in use from the left side to the right. "Heading" and the close-up fuel map follow that intake |
+| 1323 | Raises a panel that blocks shots. It folds while the intake is down, so a press also lets go of Intake for three seconds |
+
+New models are taught to keep an extendable hopper extended, and copy the driver on which side to use. When to raise the blocker is left to training. For other robots the special does nothing the AI knows of. Opponents' specials are read from their moving parts, or for a hopper from how much it holds.
 
 **Stow** is the game's "Intake in" key: the intake goes in, pushing the fuel in front of it into the robot, and stays in until Intake is pressed. Because the AI holds Intake nearly all the time, each press keeps the intake in for at least a second. Replay files do not show this key, so the AI finds out by trying it now and then, or from matches saved with `frs-ai record` when a new model is made.
 
@@ -79,7 +87,7 @@ Some robots usually score ten times as much as others. Rewards are divided by th
 
 ## How it trains
 
-1. **Demonstrations.** A simple hand-written driver (`driver.py`) plays, and each new model learns to copy it, so it starts out able to play. While its hub is active, the driver estimates the balls a second it would score by clearing its own zone and by fetching a load from the densest pile outside, and does the better one. The estimate uses the robot's fire rate, intake, speed, hopper room and shoot-on-the-move rating, and the time left. At home it can also shoot while it collects, and the lower a robot's shoot-on-the-move rating, the slower it drives while doing so; if collecting first and then stopping to shoot is quicker, it does that. Robots rated under about 17% always stop. While the hub is inactive it passes fuel home as a stock, and keeps the last load to shoot. New models pick up its habits, bad ones too, so it is worth improving. The solo model copies solo matches. The unified model copies those and private-room matches; without the second kind it froze as soon as another robot was on the field.
+1. **Demonstrations.** A simple hand-written driver (`driver.py`) plays, and each new model learns to copy it, so it starts out able to play. While its hub is active, the driver estimates the balls a second it would score by clearing its own zone and by fetching a load from the densest pile outside, and does the better one. The estimate uses the robot's fire rate, intake, speed, hopper room and shoot-on-the-move rating, and the time left. At home it can also shoot while it collects, and the lower a robot's shoot-on-the-move rating, the slower it drives while doing so; if collecting first and then stopping to shoot is quicker, it does that. Robots rated under about 17% always stop. While the hub is inactive it passes fuel home as a stock, and keeps the last load to shoot. It extends extendable hoppers at once, and robots with two intakes use the one nearer to facing the fuel. New models pick up its habits, bad ones too, so it is worth improving. The solo model copies solo matches. The unified model copies those and private-room matches; without the second kind it froze as soon as another robot was on the field.
 2. **PPO.** The network plays, and updates after every round. Solo rounds and private-room rounds alternate. The first two updates of each model train only its score prediction.
 
 Every match uses a random robot, except the banned one. In room matches between bots everyone drives the same robot (a mirror), so results reflect driving and not the robot. Room rounds go through 1v1, 2v1, 2v2, 3v2 and 3v3 in turn, as far as there are windows, so the uneven ones are intended: the model has to cope with any number of robots.
@@ -105,7 +113,7 @@ A replay file holds where everything was 30 times a second, but not what the dri
 | Score button | From the shooter opening, starting 0.3 s earlier |
 | Climb | The 3 seconds before tower points. Not yet checked on a match with a climb |
 | Intake | Taken as always held |
-| Outtake, robot special | Not visible, so never learned from replays |
+| Outtake, robot special | Not visible. An extendable hopper counts as extended if it held more than fits when folded, and an intake that changes sides as a press |
 
 A robot pushing without moving, for example when pinned, looks as if nothing was pressed. Recorded matches have none of these gaps.
 
@@ -126,5 +134,5 @@ In an update line, each entry in `scores` is robot, alliance, score, average spe
 ## Limits
 
 - The unified model learns against copies of itself, so it may not be ready for human tactics.
-- The demonstrations never use the special or climb on purpose, so those are learned by trial.
+- The demonstrations never climb or raise 1323's blocker, so those are learned by trial.
 - "Best" is only tracked for solo; a room score depends on the opponent.

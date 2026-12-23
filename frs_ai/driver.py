@@ -14,8 +14,8 @@ import random
 import numpy as np
 
 from . import field as S
-from .live import heading
-from .robots import ALL
+from .live import facing
+from .robots import ALL, FOLDED, TWO_SIDED
 
 EDGE = S.ZONE_DEPTH - S.HALF_X          # where our zone ends, seen as blue
 WIDE = 0.7                              # metres an intake sweeps
@@ -32,6 +32,7 @@ SWITCH = 1.1                            # how much better the other choice must 
 TRIP, FILL = 4.0, 10.0                  # for the last load before the hub opens: seconds to get home, balls a second
 PATIENCE, PAUSE = 30, 100               # decisions spent on one ball, or on a pass, before giving up, and for how long
 JAMMED = 15                             # decisions without a shot after which the last few balls will not come out
+SWAP = 2.0                              # turn (radians) from which a robot with two intakes uses the other one instead
 TOWER = (-6.5, -1.0, 1.4)               # at our wall: where it begins, and from side to side, with room for a robot
 
 
@@ -81,6 +82,7 @@ class Driver:
         self.clearing, self.pause, self.had, self.dry = False, 0, 0, 0
         self.goal, self.vain, self.skip = None, 0, []          # the ball it is after, for how long, and those to leave
         self.passing, self.stuck, self.sweeping = False, 0, False
+        self.since = 99                                        # decisions since the special was pressed
 
     def judge(self, f, crowd, ours, x, z, hop, cap, left):
         """Is it worth collecting at home now, rather than going out?"""
@@ -103,7 +105,7 @@ class Driver:
         self.robot = self.robot or next((r for r in ALL if r["team"] == me["team"]), ALL[0])
         side = -1.0 if me["alliance"] == "blue" else 1.0       # everything below is in blue's frame
         x, z = -side * me["pos"][0], -side * me["pos"][2]
-        yaw = heading(me["quat"]) + (math.pi if side > 0 else 0)
+        yaw = facing(me) + (math.pi if side > 0 else 0)
         hop, cap = me["hopperFuel"] or 0, me["hopperCapacity"] or 47
         active, clock, phase = view["hubs"][me["alliance"]]["active"], view["clock"] or 0, view["phase"]
         p = np.asarray(view["fuel"]["pos"], np.float32).reshape(-1, 3)
@@ -179,6 +181,11 @@ class Driver:
         aiming = shoot or halt or (sweep and not self.robot["turret"])     # the game turns the robot to the hub
         out = [k * dx / dist, k * dz / dist, 0.0 if aiming else max(-1, min(1, -1.5 * err)), 1.0,
                float(shoot or sweep or self.passing), 0.0, 0.0, 0.0]
+        # The special: extend the hopper, or collect with the intake that is nearer to facing the ball.
+        label, self.since = self.robot["label"], self.since + 1
+        if self.since > 15 and ((label in FOLDED and not me.get("special")) or
+                                (label in TWO_SIDED and not aiming and dist > 0.4 and abs(err) > SWAP)):
+            out[7], self.since = 1.0, 0
 
         self.hist = (self.hist + [(x, z)])[-15:]
         if self.escape[0] > 0:

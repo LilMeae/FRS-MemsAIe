@@ -14,20 +14,22 @@ import torch.nn as nn
 import torch.nn.functional as F
 
 from . import field as S
-from .robots import ALL, features, from_stats
+from .robots import ALL, FOLDED, features, from_stats, special_kind
 from .stats import STATUS
 
 STATE, STATS = 28, len(features(ALL[0]))
 PLACE = 22                                           # position, motion and load of another robot
-EGO = STATE + STATS + 1 + STATUS + 1                 # match state, our robot's stats, special on/off, live status, intake in
-OTHER = PLACE + STATUS + STATS                       # the same for every other robot, friend or opponent
+SPECIAL = STATE + STATS                              # our special on/off
+KINDS = 3                                            # what the special does: extends the hopper, swaps sides, blocks
+EGO = STATE + STATS + 1 + STATUS + 1 + KINDS         # match state, our robot's stats, special on/off, live status, intake in, its kind
+OTHER = PLACE + STATUS + STATS + 1 + KINDS           # the same for every other robot, friend or opponent
 GW, GH = 32, 16
 OLD_STATS = 8                                        # files from before robot types hold only the first 8 stats
 LOCAL_CELL = 0.2  # metres per cell of the robot-frame patch (6.4 m x 3.2 m)
 
 
 def build_obs(pos, vel, yaw, hop, cap, active, side, team, score, hub_active, phase, clock,
-              fuel, on_floor, climb_t, speed, which=None, robot=None, status=None, stats=None):
+              fuel, on_floor, climb_t, speed, which=None, robot=None, status=None, stats=None, extra=None):
     """All inputs batched over n matches; returns one row per playing robot."""
     n, R, d = pos.shape[0], pos.shape[1], pos.device
     flip = -side[None]                                   # +1 for blue, -1 for red
@@ -51,6 +53,7 @@ def build_obs(pos, vel, yaw, hop, cap, active, side, team, score, hub_active, ph
     robot = torch.zeros(STATS + 1, device=d) if robot is None else robot
     status = torch.zeros(n, R, STATUS, device=d) if status is None else status
     stats = torch.zeros(n, R, STATS, device=d) if stats is None else stats
+    extra = torch.zeros(n, R, 1 + KINDS, device=d) if extra is None else extra
     ego = torch.cat([ego, robot.expand(n, R, STATS + 1), status], -1)
     rel, relv = cp_pair(cp, pos, flip), cp_pair(cv, vel, flip)
     ry = yaw[:, None] + torch.where(side > 0, math.pi, 0.0)[None, :, None]
@@ -71,7 +74,8 @@ def build_obs(pos, vel, yaw, hop, cap, active, side, team, score, hub_active, ph
         each((S.HALF_X + home[..., 0] < S.ZONE_DEPTH).float()), each((home - hub).norm(dim=-1)) / 8,
     ], -1)
     assert oth.shape[-1] == PLACE
-    oth = torch.cat([oth, status[:, None].expand(n, R, R, STATUS), stats[:, None].expand(n, R, R, STATS)], -1)
+    oth = torch.cat([oth, status[:, None].expand(n, R, R, STATUS), stats[:, None].expand(n, R, R, STATS),
+                     extra[:, None].expand(n, R, R, 1 + KINDS)], -1)
     oth = oth * oth[..., :1]
     idx = torch.tensor([[j for j in range(R) if j != i] for i in range(R)], device=d)
     oth = oth.gather(2, idx[None, :, :, None].expand(n, R, R - 1, OTHER))
@@ -170,7 +174,32 @@ def upgrade_ego(ego):
         now = torch.tensor(features(from_stats(stats)), dtype=ego.dtype).expand(len(ego), -1)
         special = ego[:, STATE + OLD_STATS:] if ego.shape[1] > STATE + OLD_STATS else torch.zeros(len(ego), 1)
         ego = torch.cat([ego[:, :STATE], now, special], 1)
-    return widen_to(ego, EGO)
+    if ego.shape[1] < EGO:
+        ego = widen_to(ego, EGO).clone()
+        ego[:, -KINDS:] = torch.tensor(special_kind(from_stats(ego[0, STATE:SPECIAL].tolist())), dtype=ego.dtype)
+    return ego
+
+
+def real_hopper(ego, act):
+    """Older recordings, and replays, give an extendable hopper its full size throughout.
+
+    Without a press on record it was extended if it ever held more than fits when folded. With presses, follow
+    them, and correct that whenever it holds too much: a quick press can be missed.
+    """
+    robot = from_stats(ego[0, STATE:SPECIAL].tolist())
+    if robot["label"] not in FOLDED:
+        return ego
+    ego, fold, held = ego.clone(), FOLDED[robot["label"]], 50 * ego[:, 7]
+    down, more = (act[:, 7] > 0.5).tolist(), (held > fold + 4).tolist()
+    on, flags = not any(down) and any(more), []
+    for i, much in enumerate(more):
+        on = on or much
+        flags.append(float(on))
+        on = on != (down[i] and not (i and down[i - 1]))     # a new press switches it for the next decision
+    ego[:, SPECIAL] = torch.tensor(flags, dtype=ego.dtype)
+    cap = torch.where(ego[:, SPECIAL] > 0.5, float(robot["capacity"]), float(fold))
+    ego[:, 6], ego[:, 8] = held / cap, (held >= cap - 1e-3).to(ego.dtype)
+    return ego
 
 
 def upgrade_net(net):

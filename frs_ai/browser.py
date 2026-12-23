@@ -39,6 +39,7 @@ FORBIDDEN = re.compile(r"ranked|save replay|sign in|buy|pass", re.I)
 # The state is sent as one JSON string: Playwright copies an object value by value, which took most of
 # each decision with 500 balls on the field. JSON has no undefined or NaN, hence `?? null` and `place`.
 STATE_JS = """() => {
+  const ARMS = {29101: [94, 129], 5000: [115, 157]};        // tilt of the left and the right intake; the same in replay.py
   const place = x => Number.isFinite(x) ? Math.round(x * 1e4) / 1e4 : -99;
   const g = window.__frsHook && window.__frsHook.findGame();
   if (!g || !g.view) return null;
@@ -48,7 +49,8 @@ STATE_JS = """() => {
     robots: (v.robots || []).map(r => ({id: r.id, team: r.team, alliance: r.alliance, local: !!r.local,
       pos: Array.from(r.pos), quat: Array.from(r.quat), vel: Array.from(r.vel), state: r.state ?? null,
       hopperFuel: r.hopperFuel ?? null, hopperCapacity: r.hopperCapacity ?? null, rpm: r.drumRpm ?? null, firing: !!(r.gate && r.gate.open),
-      blocker: r.local && r.team === 1323 && r.parts ? Array.from(r.parts).slice(91, 98) : null})),
+      blocker: r.team === 1323 && r.parts ? Array.from(r.parts.slice(91, 98)) : null,
+      arms: r.parts && ARMS[r.team] ? ARMS[r.team].map(i => r.parts[i]) : null})),
     fuel: f && {count: f.count, pos: Array.from(f.pos, place), where: f.where ? Array.from(f.where) : null},
     drivers: (v.drivers || []).map(d => ({robot: d.robot, fuel: d.fuel ?? null, fed: d.fed ?? null}))});
 }"""

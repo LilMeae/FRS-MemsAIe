@@ -18,6 +18,7 @@ FPS = 30
 MARK, VERSION = b"RBRP", 2
 FULL, CHANGES = 3, 4
 POS, TURN, VEL = 2000.0, 32767.0, 1000.0                    # file units per metre, per quaternion part, per m/s
+ARMS = {29101: (94, 129), 5000: (115, 157)}                 # moving parts: tilt of the left and the right intake
 ROBOT = 15                                                  # numbers per robot before its moving parts
 
 
@@ -133,7 +134,7 @@ def views(path, every=3):
     head, frames = read(path)
     robots = head["start"]["robots"]
     at = np.cumsum([0] + [ROBOT + r["partsLen"] + r["netLen"] for r in robots])
-    metas, m, info, out, rows = head["metas"], -1, {}, [], []
+    metas, m, info, out, rows, arms = head["metas"], -1, {}, [], [], []
     for i, (clock, nums, balls, where) in enumerate(decode(frames)):
         while m + 1 < len(metas) and metas[m + 1][0] <= i:
             m += 1
@@ -141,6 +142,8 @@ def views(path, every=3):
         now = np.stack([nums[a:a + ROBOT] for a in at[:-1]])
         rows.append(now)
         if i % every == 0:
+            arms.append([[nums[a + ROBOT + j] / TURN for j in ARMS[r["team"]]] if r["team"] in ARMS else None
+                         for a, r in zip(at, robots)])
             out.append((i, {"phase": info["phase"], "clock": clock, "score": info["score"], "hubs": info["hubs"], "drivers": info["drivers"],
                             "fuel": {"count": len(where), "pos": balls.reshape(-1) / POS, "where": where.copy()}}))
     rows = np.stack(rows).astype(float)                      # frames, robots, numbers
@@ -159,17 +162,28 @@ def views(path, every=3):
         acts[r["id"]] = controls(a[:, [0, 2]] / POS, a[:, [7, 9]] / VEL, yaw, (a[:, 11].astype(int) & 1) > 0,
                                  climbed, tops.get(r["team"], 4.4), 1 if r["alliance"] == "blue" else -1)
     done = []
-    for i, v in out:
+    for (i, v), tilt in zip(out, arms):
         v["localId"], v["robots"] = None, []
         for k, r in enumerate(robots):
             a, act = rows[i, k], acts[r["id"]][i]
             one = {"id": r["id"], "team": r["team"], "alliance": r["alliance"], "local": False, "pos": (a[:3] / POS).tolist(),
                    "quat": (a[3:7] / TURN).tolist(), "vel": (a[7:10] / VEL).tolist(), "rpm": a[12], "hopperFuel": int(a[13]),
-                   "hopperCapacity": int(a[14]) or 47, "firing": bool(int(a[11]) & 1), "blocker": None}
+                   "hopperCapacity": int(a[14]) or 47, "firing": bool(int(a[11]) & 1), "blocker": None, "arms": tilt[k]}
             one["state"] = state(one, act)
             v["robots"].append(one)
         done.append(v)
-    return done, {i: a[::every] for i, a in acts.items()}, robots
+    acts = {i: a[::every] for i, a in acts.items()}
+    for k, r in enumerate(robots):                           # a change of intake shows the special being pressed just before
+        tilt = [t[k] for t in arms]
+        if tilt and tilt[0]:
+            right, on = [], False
+            for a, b in tilt:
+                on = abs(b) > abs(a) if abs(abs(a) - abs(b)) > 0.1 else on
+                right.append(on)
+            for i in range(1, len(right)):
+                if right[i] != right[i - 1]:
+                    acts[r["id"]][i - 1, 7] = 1.0
+    return done, acts, robots
 
 
 def state(r, act):

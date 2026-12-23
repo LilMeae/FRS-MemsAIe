@@ -11,10 +11,13 @@ import torch
 
 from . import field as S
 from .model import build_obs
-from .robots import ALL, features
+from .robots import ALL, FOLDED, TWO_SIDED, features, special_kind
 from .stats import STATUS, status
 
 BY_TEAM = {r["team"]: features(r) for r in ALL}
+LABEL = {r["team"]: r["label"] for r in ALL}
+KIND = {r["team"]: special_kind(r) for r in ALL}
+SPILL = 4                                               # balls a hopper may briefly hold beyond its size
 
 ALLOWED_MODES = {"singleplayer", "private_room", "multiplayer", "leaderboard"}
 
@@ -39,23 +42,50 @@ def heading(q):
     return yaw_of(q) + math.pi
 
 
+def facing(r):
+    """Direction the robot collects in: its intake end, or for a robot with an intake on each side, the one in use."""
+    if LABEL.get(r["team"]) not in TWO_SIDED:
+        return heading(r["quat"])
+    return heading(r["quat"]) + (-math.pi / 2 if r.get("special") else math.pi / 2)
+
+
 class Special:
-    """Is our "robot special" (X key) on? The game toggles it each time the button goes down."""
+    """Which robots have their "robot special" (X key) on? The game toggles it each time the button goes down.
+
+    Ours is known from the presses. The moving parts show it for some robots, opponents too, and a hopper
+    holding more than fits when folded must be extended.
+    """
+    LAG = 15                                             # decisions until the parts have followed a press; a full 1323 is slow
 
     def __init__(self):
-        self.on, self.held, self.rest = False, False, None
+        self.on, self.held, self.wait, self.rest, self.state = False, False, 0, {}, {}
 
     def press(self, down):
         if down and not self.held:
-            self.on = not self.on
+            self.on, self.wait = not self.on, self.LAG
         self.held = down
 
-    def read(self, me):
-        """1323's blocker can also fold by itself (lowering the intake does it), so look at the part."""
-        b = me.get("blocker")
-        if b:
-            self.rest = self.rest or b
-            self.on = max(abs(p - q) for p, q in zip(b, self.rest)) > 0.3
+    def _look(self, r, on):
+        label, b, arms = LABEL.get(r["team"]), r.get("blocker"), r.get("arms")
+        if b:                                            # 1323's blocker can also fold by itself
+            rest = self.rest.setdefault(r["id"], b)
+            return max(abs(p - q) for p, q in zip(b, rest)) > 0.3
+        if arms and abs(abs(arms[0]) - abs(arms[1])) > 0.1:     # left and right intake: the one in use is folded out
+            return abs(arms[1]) > abs(arms[0])
+        return on or (r.get("hopperFuel") or 0) > FOLDED.get(label, 1e9) + SPILL
+
+    def see(self, view, my_id):
+        """Note on every robot whether its special is on, and how much its hopper really holds. Returns ours."""
+        for r in view["robots"]:
+            mine = r["id"] == my_id
+            on = self.on if mine else self.state.get(r["id"], False)
+            if not (mine and self.wait):
+                on = self._look(r, on)
+            if mine:
+                self.on, self.wait = on, max(0, self.wait - 1)
+            self.state[r["id"]] = r["special"] = on
+            if not on and LABEL.get(r["team"]) in FOLDED:
+                r["hopperCapacity"] = FOLDED[LABEL[r["team"]]]
         return self.on
 
 
@@ -66,16 +96,20 @@ class Intake:
     decision, so a press keeps the intake in for HOLD decisions (a second): long enough to have an effect.
     """
     HOLD = 10
+    RAISED = 30                                          # decisions without Intake after raising a blocker: time to stop a volley
 
     def __init__(self):
-        self.inside, self.left, self.presses = False, 0, 0
+        self.inside, self.left, self.presses, self.up = False, 0, 0, 0
 
     def see(self, stow, intake):
         """Follow what was pressed, by us or by a person."""
         self.inside = bool(stow or (self.inside and not intake))
 
-    def apply(self, inp):
-        """Our own controls, with the press held on."""
+    def apply(self, inp, raising=False):
+        """Our own controls, with the press held on. raising: a blocker was just raised, so let go of Intake for a while."""
+        self.up = self.RAISED if raising else max(0, self.up - 1)
+        if self.up:
+            inp = {**inp, "intake": False}
         if inp["stow"]:
             self.presses += not self.left
             self.left = self.HOLD
@@ -94,12 +128,14 @@ def view_to_obs(view, local_id, robot, special=False, device="cpu", stowed=False
     drivers = {x["robot"]: x for x in view.get("drivers") or []}
     # Filled as plain lists and turned into tensors once: writing tensors cell by cell is slow.
     place, stat, kind, playing, me = [[0.0] * 6 + [47.0]] * 6, [[0.0] * STATUS] * 6, [[0.0] * len(features(robot))] * 6, [False] * 6, None
+    extra = [[0.0] * 4] * 6                                  # special on, and what it does
     for base, al in ((0, "blue"), (3, "red")):
         rs = sorted(robots[al], key=lambda r: r["id"] != local_id)[:3]  # never drop ourselves
         for i, r in enumerate(rs, base):
-            place[i] = [r["pos"][0], r["pos"][2], r["vel"][0], r["vel"][2], heading(r["quat"]),
+            place[i] = [r["pos"][0], r["pos"][2], r["vel"][0], r["vel"][2], facing(r),
                         r.get("hopperFuel") or 0, r.get("hopperCapacity") or 47]
             stat[i], kind[i], playing[i] = status(r, drivers.get(r["id"])), BY_TEAM.get(r["team"], kind[i]), True
+            extra[i] = [float(r.get("special") or False)] + KIND.get(r["team"], [0.0] * 3)
             if r["id"] == local_id:
                 me = i
     many = lambda x: torch.tensor([x], dtype=torch.float32, device=d)
@@ -120,8 +156,8 @@ def view_to_obs(view, local_id, robot, special=False, device="cpu", stowed=False
     ego, oth, grids = build_obs(pos, vel, yaw, hop, cap, active, side, team, score, hubs, phase,
                      torch.tensor([float(view["clock"])], device=d), p[None][..., [0, 2]], floor[None],
                      torch.zeros(1, 6, device=d), torch.full((1, 6), robot["speed"], device=d), which,
-                     torch.tensor(features(robot) + [float(special)], device=d), stat, kind)
-    return torch.cat([ego, torch.full((1, 1), float(stowed), device=d)], 1), oth, grids
+                     torch.tensor(features(robot) + [float(special)], device=d), stat, kind, many(extra))
+    return torch.cat([ego, torch.tensor([[float(stowed)] + special_kind(robot)], device=d)], 1), oth, grids
 
 
 def action_to_input(a):

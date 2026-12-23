@@ -19,9 +19,9 @@ from playwright.async_api import async_playwright
 from . import live
 from .browser import SiteBlocked, Window
 from .driver import Driver
-from .model import GW, OTHER, STATE, STATS, Policy, upgrade_ego, upgrade_net, widen_to
+from .model import GW, KINDS, OTHER, SPECIAL, STATE, STATS, Policy, real_hopper, upgrade_ego, upgrade_net, widen_to
 from .paths import RUNS
-from .robots import from_stats, pick
+from .robots import ALL, BLOCKER, FOLDED, SPECIALS, TWO_SIDED, from_stats, pick
 from .stats import Tracker, record
 
 HZ = 10.0
@@ -183,9 +183,10 @@ async def play(win, net, robot, seconds=175.0, driver=None, greedy=False, mode="
                 break
             if me["team"] != robot["team"]:
                 raise RuntimeError(f"playing {me['team']}, expected {robot['label']}")
-            seen.update(v)
             my_id = me["id"]
-            obs = live.view_to_obs(v, me["id"], robot, special.read(me), stowed=intake.inside)
+            mine = special.see(v, my_id)
+            seen.update(v)
+            obs = live.view_to_obs(v, my_id, robot, mine, stowed=intake.inside)
             al = me["alliance"]
             sc, op = total(v, al), total(v, "red" if al == "blue" else "blue")
             hop = me["hopperFuel"] or 0
@@ -207,7 +208,8 @@ async def play(win, net, robot, seconds=175.0, driver=None, greedy=False, mode="
             down = float(a[0, 7]) > 0.5
             presses += down and not special.held
             special.press(down)
-            await win.send(intake.apply(live.action_to_input(a[0].tolist())), mode)
+            raising = robot["label"] in BLOCKER and special.on and special.wait == special.LAG
+            await win.send(intake.apply(live.action_to_input(a[0].tolist()), raising), mode)
             ticks += 1
             await pace.wait()
     finally:
@@ -215,7 +217,7 @@ async def play(win, net, robot, seconds=175.0, driver=None, greedy=False, mode="
     if len(tr["rew"]) < len(tr["act"]):
         tr["rew"].append(0.0)
     tr = {k: torch.stack([torch.as_tensor(x) for x in xs]) for k, xs in tr.items() if xs}
-    tr["score"], tr["points_only"] = torch.tensor(score), torch.tensor(True)
+    tr["score"], tr["points_only"], tr["sides"] = torch.tensor(score), torch.tensor(True), torch.tensor(True)
     alone = len(seen.robots or ()) < 2 or all(r["alliance"] == al for r in seen.robots.values())
     tr["win"] = torch.tensor(0.0 if alone or not over else outcome(score, oppo))
     return tr, {"score": score, "opp": oppo, "alliance": al, "robot": robot["label"], "special": presses, "stow": intake.presses,
@@ -250,12 +252,40 @@ def with_still(act):
 
 def widen(d):
     """Older recordings lack newer inputs and buttons: fill in what can be told."""
-    return {**d, "ego": upgrade_ego(d["ego"]), "oth": widen_to(d["oth"], OTHER),
-            "act": with_still(d["act"])}
+    act = with_still(d["act"])
+    return {**d, "ego": real_hopper(upgrade_ego(d["ego"]), act), "oth": widen_to(d["oth"], OTHER), "act": act}
+
+
+def tells_side(d):
+    """Older recordings of robots with two intakes do not tell which one was in use, so they would teach the wrong side."""
+    return "sides" in d or recorded(d)[0] not in TWO_SIDED
 
 
 def recordings(path):
-    return [widen(d) for d in torch.load(path, weights_only=True)] if path.exists() else []
+    return [d for d in map(widen, torch.load(path, weights_only=True)) if tells_side(d)] if path.exists() else []
+
+
+def about_special(D, R):
+    """Lessons on the special: keep an extendable hopper extended, and try any other special about once in 100 decisions.
+
+    Hardly any recorded decision shows a folded hopper, so a tenth of them are repeated as if it were.
+    A robot with two intakes is copied as it is.
+    """
+    D, (fold, two, _) = dict(D), (D["ego"][:, -KINDS:] > 0.5).unbind(1)
+    D["act"] = act = D["act"].clone()
+    act[~two, 7] = 0.01
+    act[fold, 7] = torch.where(D["ego"][fold, SPECIAL] > 0.5, 0.002, 1.0).to(act.dtype)
+    i = torch.nonzero(fold)[:, 0][::10]
+    if len(i):
+        more = {k: x[i].clone() for k, x in D.items()}
+        ego, sizes = more["ego"], torch.tensor([[r["capacity"], FOLDED[r["label"]]] for r in ALL if r["label"] in FOLDED], device=act.device)
+        capacity = 100 * ego[:, STATE + 5]                   # as in robots.features()
+        size = sizes[(capacity[:, None] - sizes[:, 0]).abs().argmin(1), 1]
+        held = torch.minimum(50 * ego[:, 7], size)
+        ego[:, SPECIAL], ego[:, 6], ego[:, 7], ego[:, 8] = 0.0, held / size, held / 50, (held >= size).to(ego.dtype)
+        more["act"][:, 7] = 1.0
+        D, R = {k: torch.cat([x, more[k]]) for k, x in D.items()}, torch.cat([R, R[i]])
+    return D, R, i
 
 
 def imitate(net, demos, epochs=30, people=()):
@@ -270,10 +300,13 @@ def imitate(net, demos, epochs=30, people=()):
     order = torch.randperm(len(R), device=DEV)
     test, train = order[:len(R) // 10], order[len(R) // 10:]
     theirs, ours = train[train >= n], train[train < n]
+    D, R, again = about_special(D, R)
+    fresh = torch.arange(len(order), len(R), device=DEV)      # the repeated ones; not those whose original is in the test
+    fresh = fresh[~torch.isin(again, test)]
     if len(theirs) and len(ours):
         times = PEOPLE / (1 - PEOPLE) * len(ours) / len(theirs)
         train = torch.cat([ours, theirs.repeat(max(1, min(10, round(times))))])
-    n = len(R)
+    n, train = len(order), torch.cat([train, fresh])
     opt = torch.optim.Adam(net.parameters(), lr=5e-4)
     bce = torch.nn.functional.binary_cross_entropy_with_logits
 
@@ -285,10 +318,7 @@ def imitate(net, demos, epochs=30, people=()):
         for mb in train[torch.randperm(len(train), device=DEV)].split(512):
             opt.zero_grad(); loss(mb).backward(); opt.step()
     with torch.no_grad():
-        # The driver never uses the special, so give it a small chance (about 1% a tick) to be tried.
-        net.pi.weight[7].zero_()
-        net.pi.bias[7] = -4.6
-        if not D["act"][:, live.S.STOW].any():               # nor does it pull the intake in; recorded people may
+        if not D["act"][:, live.S.STOW].any():               # the driver never pulls the intake in; recorded people may
             net.pi.weight[live.S.STOW].zero_()
             net.pi.bias[live.S.STOW] = live.S.RARELY
         net.log_std.fill_(-1.2)                              # explore gently around what it copied
@@ -466,12 +496,12 @@ async def main(a):
 
     usable = lambda rs: [r for r in rs if r and len(r[0].get("rew", [])) > 100]
 
-    async def solo_round(wins, net, driver=lambda: None):
+    async def solo_round(wins, net, driver=lambda: None, robots=()):
         return usable(await asyncio.gather(*(
-            safe(w, play(w, net, a.robot or pick(), a.seconds, driver())) for w in wins)))
+            safe(w, play(w, net, a.robot or (robots[i] if i < len(robots) else pick()), a.seconds, driver())) for i, w in enumerate(wins))))
 
-    async def room_round(wins, net, n, driver=lambda: None):
-        bots = mirror(n, a.robot)
+    async def room_round(wins, net, n, driver=lambda: None, robot=None):
+        bots = mirror(n, a.robot or robot)
         code = await wins[0].host_room(bots[0])
         for w, b in zip(wins[1:n], bots[1:]):                # one at a time, so teams fill evenly
             await w.join_room(code, b)
@@ -517,8 +547,10 @@ async def main(a):
             for k in range(done, n):
                 if stopping() or not await windows_ready(wins):
                     return
-                got = await (solo_round(wins, L.actor(), Driver) if L is solo else
-                             room_round(wins, L.actor(), sizes[-1 - k % len(sizes)], Driver))
+                # Up to half the windows show robots whose special matters, a different one each time.
+                some = [SPECIALS[(k * max(1, len(wins) // 2) + i) % len(SPECIALS)] for i in range(max(1, len(wins) // 2))]
+                got = await (solo_round(wins, L.actor(), Driver, some) if L is solo else
+                             room_round(wins, L.actor(), sizes[-1 - k % len(sizes)], Driver, SPECIALS[2 * k % len(SPECIALS)] if k % 2 == 0 else None))
                 saved += [t for t, _ in got]
                 keep(got, kind="demonstration", model=L.name, room=L is uni)
                 say({"model": L.name, "demo_scores": [[i["robot"], i["alliance"], i["score"]] for _, i in got], "hz": [i["hz"] for _, i in got], "kept": True})

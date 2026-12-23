@@ -16,7 +16,7 @@ import torch
 from . import live, replay
 from .paths import REPLAYS
 from .robots import ALL, BANNED
-from .train import Pace, outcome, reward, save, total, widen
+from .train import Pace, outcome, reward, save, tells_side, total, widen
 
 IDLE = 0.5                                                  # skip a match when the robot did nothing for this much of it
 SHORTEST = 600                                              # decisions (a minute); shorter matches teach bad endings
@@ -36,7 +36,8 @@ def demonstration(steps, my_id):
         if me is None:
             break
         robot, al = BY_TEAM[me["team"]], me["alliance"]
-        for k, o in zip(("ego", "oth", "grid"), live.view_to_obs(v, my_id, robot, special.read(me), stowed=intake.inside)):
+        mine = special.see(v, my_id)
+        for k, o in zip(("ego", "oth", "grid"), live.view_to_obs(v, my_id, robot, mine, stowed=intake.inside)):
             tr[k].append(o[0])
         hop = me["hopperFuel"] or 0
         cur = (total(v, al), total(v, "red" if al == "blue" else "blue"), hop, (me["vel"][0], me["vel"][2]))
@@ -57,6 +58,7 @@ def demonstration(steps, my_id):
     foes = any(r["alliance"] != al for r in last["robots"])
     over = last["phase"] not in live.S.PHASE_ID
     tr["score"], tr["win"] = torch.tensor(float(ours)), torch.tensor(outcome(ours, theirs) if foes and over else 0.0)
+    tr["sides"] = torch.tensor(True)                         # see train.tells_side()
     tr["points_only"] = torch.tensor(True)                   # see train.shaped()
     tr["room"] = torch.tensor(len(last["robots"]) > 1)
     return tr
@@ -108,7 +110,7 @@ def load(room=None, label=None):
     out = []
     for p in sorted((REPLAYS / "ready").glob("*.pt")):
         tr = widen(torch.load(p, weights_only=True))
-        if (room is None or bool(tr["room"]) == room) and (label is None or recorded(tr)[0] == label):
+        if tells_side(tr) and (room is None or bool(tr["room"]) == room) and (label is None or recorded(tr)[0] == label):
             out.append(tr)
     return out
 

@@ -116,7 +116,7 @@ def test_pulling_the_intake_in():
     x.see(False, True)
     assert not x.inside
     a, b = (live.view_to_obs(view(), 0, BOT, stowed=s)[0] for s in (False, True))
-    assert (a != b).sum() == 1 and b[0, -1] == 1 and a.shape[1] == EGO
+    assert (a != b).sum() == 1 and b[0, -4] == 1 and a.shape[1] == EGO
 
 
 def test_scoring_is_zero_sum():
@@ -223,11 +223,11 @@ def test_special_is_a_toggle_and_reaches_the_game():
     seen = []
     for down in (1, 1, 0, 0, 1, 0):        # holding counts once
         s.press(bool(down))
-        seen.append(s.read({}))
+        seen.append(s.see({"robots": []}, 0) or s.on)
     assert seen == [True, True, True, True, False, False]
     s = live.Special()                     # 1323: trust the blocker itself
-    assert not s.read({"blocker": [0.0] * 7}) and s.read({"blocker": [0.7] + [0.0] * 6})
-    assert not s.read({"blocker": [0.0] * 7})
+    look = lambda *b: s.see({"robots": [{"id": 0, "team": 1323, "blocker": [*b] + [0.0] * (7 - len(b))}]}, 0)
+    assert not look(0.0) and look(0.7) and not look(0.0)
     on, off = (live.view_to_obs(view(), 0, BOT, x)[0] for x in (True, False))
     assert (on != off).sum() == 1
 
@@ -317,7 +317,7 @@ def test_every_robot_is_fully_visible():
     assert (did(seen[20]), did(foe), did(seen[60])) == ("idle", "shooting", "passing")
     assert foe[PLACE + len(ACTIONS)] == 1 and abs(foe[PLACE + len(ACTIONS) + 1] - .75) < 1e-6 and abs(foe[PLACE + len(ACTIONS) + 3] - .1) < 1e-6
     assert foe[9] == 1 and foe[19] == 1 and abs(foe[18] - .94) < 1e-6                         # full hopper, 47 fuel
-    assert torch.allclose(foe[PLACE + STATUS:], torch.tensor(features(next(r for r in ALL if r["team"] == 1690))))
+    assert torch.allclose(foe[PLACE + STATUS:-4], torch.tensor(features(next(r for r in ALL if r["team"] == 1690))))
     x, z = v["robots"][2]["pos"][::2]
     assert abs(foe[11] * 8.270494 - x) < 1e-4 and abs(foe[12] * 4.034663 - z) < 1e-4
 
@@ -556,3 +556,113 @@ def test_driver_gets_out_from_beside_the_tower():
         d.act(v, v["robots"][0])
         longest = max(longest, d.escape[0])
     assert longest >= 24                                     # and harder when that does not help
+
+
+def robot(label):
+    return next(r for r in ALL if r["label"] == label)
+
+
+def with_robots(*labels, **more):
+    """A match with these robots, each with its real team number and listed hopper size."""
+    v = view(1, len(labels) - 1)
+    for r, l in zip(v["robots"], labels):
+        r.update(team=robot(l)["team"], hopperCapacity=robot(l)["capacity"])
+    v["robots"][0].update(more)
+    return v
+
+
+def test_an_extendable_hopper_counts_as_small_until_the_special_extends_it():
+    s, me = live.Special(), robot("1678")
+    v = with_robots("1678", "498", "254", hopperFuel=55)
+    v["robots"][1]["hopperFuel"] = 60                        # an opponent holding this much must have extended his
+    ego, oth, _ = live.view_to_obs(v, 0, me, s.see(v, 0))
+    assert [r["hopperCapacity"] for r in v["robots"]] == [55, 67, 72] and [r["special"] for r in v["robots"]] == [False, True, False]
+    assert ego[0, 6] == 1 and ego[0, 8] == 1 and ego[0, -3:].tolist() == [1, 0, 0]
+    assert sorted(o[-4:].tolist() for o in oth[0] if o[0]) == [[0, 0, 0, 0], [1, 1, 0, 0]]
+    s.press(True)
+    v = with_robots("1678", hopperFuel=55)
+    ego = live.view_to_obs(v, 0, me, s.see(v, 0))[0]
+    assert v["robots"][0]["hopperCapacity"] == 77 and ego[0, 8] == 0
+
+
+def test_two_sided_robots_collect_where_their_intake_is_out():
+    s = live.Special()
+    v = with_robots("5000", "2910 V1", arms=[1.0, 0.0])
+    v["robots"][1]["arms"] = [0.0, 0.6]
+    s.see(v, 0)
+    left, right = v["robots"]
+    turned = lambda r: (live.facing(r) - live.heading(r["quat"])) / math.pi
+    assert turned(left) == pytest.approx(0.5) and turned(right) == pytest.approx(-0.5)
+    s.press(True)                                            # the arms need a moment to follow
+    assert s.see(v, 0) and turned(v["robots"][0]) == pytest.approx(-0.5)
+    for _ in range(s.LAG):
+        s.see(v, 0)
+    assert not s.on                                          # they never moved: the press did not count
+    assert live.facing(with_robots("254")["robots"][0]) == live.heading(view()["robots"][0]["quat"])
+
+
+def test_driver_uses_the_specials():
+    ball = lambda dx, dz: dict(pos=[-6 + dx, .075, dz], where=[0], count=1)
+    v = with_robots("1678", pos=[-6.0, 0, 2.0])
+    d = Driver(robot("1678"))
+    v["robots"][0]["special"] = False
+    assert d.act(v, v["robots"][0])[7] == 1 and d.act(v, v["robots"][0])[7] == 0        # pressed once, not held
+    v["robots"][0]["special"] = True
+    assert not any(d.act(v, v["robots"][0])[7] for _ in range(30))
+    v = with_robots("5000", pos=[-6.0, 0, 2.5], quat=[0, 0, 0, 1])           # chassis faces -x: left is +z, right is -z
+    v["hubs"]["blue"]["active"] = True
+    for special in (False, True):
+        v["robots"][0]["special"] = special
+        way = live.facing(v["robots"][0])
+        ahead, behind = ((-6 + s * math.cos(way), 2.5 - s * math.sin(way)) for s in (1.0, -1.0))
+        for (x, z), press in ((ahead, 0), (behind, 1)):
+            v["fuel"].update(pos=[x, .075, z], where=[0], count=1)
+            assert Driver(robot("5000")).act(v, v["robots"][0])[7] == press
+
+
+def test_raising_the_blocker_lets_go_of_the_intake():
+    i, inp = live.Intake(), live.action_to_input([0, 0, 0, 1, 0, 0, 0, 1, 0, 0])
+    assert not i.apply(inp, raising=True)["intake"]
+    assert [i.apply(inp)["intake"] for _ in range(i.RAISED)] == [False] * (i.RAISED - 1) + [True]
+
+
+def test_older_recordings_get_the_real_hopper_size():
+    from frs_ai import model as M
+    from frs_ai.robots import features
+    ego, act = torch.zeros(6, M.EGO - M.KINDS), torch.zeros(6, 10)
+    ego[:, M.STATE:M.SPECIAL] = torch.tensor(features(robot("498")))
+    ego[:, 7] = torch.tensor([0, 10, 21, 42, 42, 30.]) / 50
+    now = M.real_hopper(M.upgrade_ego(ego), act)
+    assert torch.allclose(now[:, 6] * 42, ego[:, 7] * 50) and now[3, 8] == 1 and now[0, -3:].tolist() == [1, 0, 0]
+    ego[4, 7] = 60 / 50                                      # more than fits when folded: it was extended
+    now = M.real_hopper(M.upgrade_ego(ego), act)
+    assert now[:, M.SPECIAL].all() and now[4, 6] == pytest.approx(60 / 67) and torch.equal(M.real_hopper(now, act), now)
+
+
+def test_missed_presses_are_corrected_by_the_load():
+    from frs_ai import model as M
+    from frs_ai.robots import features
+    ego, act = torch.zeros(6, M.EGO), torch.zeros(6, 10)
+    ego[:, M.STATE:M.SPECIAL] = torch.tensor(features(robot("1678")))
+    ego[:, 7] = torch.tensor([0, 10, 70, 70, 50, 50.]) / 50
+    act[3:5, 7] = 1                                          # folded on purpose; the first press, before 70, was missed
+    now = M.real_hopper(ego, act)
+    assert now[:, M.SPECIAL].tolist() == [0, 0, 1, 1, 0, 0] and torch.equal(M.real_hopper(now, act), now)
+
+
+def test_lessons_about_the_special():
+    from frs_ai import model as M
+    from frs_ai import train
+    from frs_ai.robots import features, special_kind
+    ego = torch.zeros(60, M.EGO)
+    for i, l in enumerate(("1678", "5000", "254")):
+        ego[20 * i:20 * i + 20, M.STATE:M.SPECIAL] = torch.tensor(features(robot(l)))
+        ego[20 * i:20 * i + 20, -M.KINDS:] = torch.tensor(special_kind(robot(l)))
+    ego[:20, M.SPECIAL], ego[:, 7], act = 1, 1.2, torch.zeros(60, 10)
+    act[25, 7] = 1
+    D, R, again = train.about_special({"ego": ego, "act": act}, torch.arange(60.))
+    assert again.tolist() == [0, 10] and R[60:].tolist() == [0, 10]
+    assert D["act"][:20, 7].max() < .01 and D["act"][60:, 7].min() == 1 and D["ego"][60:, 6].tolist() == [1, 1]
+    assert torch.equal(D["act"][20:40, 7], act[20:40, 7]) and torch.allclose(D["act"][40:60, 7], torch.tensor(.01))
+    old = {"ego": ego[20:40], "oth": torch.zeros(20, 5, M.OTHER), "act": act[20:40], "score": torch.tensor(5.)}
+    assert not train.tells_side(old) and train.tells_side({**old, "sides": torch.tensor(True)})
