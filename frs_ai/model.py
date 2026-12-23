@@ -19,7 +19,7 @@ from .stats import STATUS
 
 STATE, STATS = 28, len(features(ALL[0]))
 PLACE = 22                                           # position, motion and load of another robot
-EGO = STATE + STATS + 1 + STATUS                     # match state, our robot's stats, special on/off, live status
+EGO = STATE + STATS + 1 + STATUS + 1                 # match state, our robot's stats, special on/off, live status, intake in
 OTHER = PLACE + STATUS + STATS                       # the same for every other robot, friend or opponent
 GW, GH = 32, 16
 OLD_STATS = 8                                        # files from before robot types hold only the first 8 stats
@@ -183,7 +183,8 @@ def upgrade_net(net):
     if w.shape[1] == EGO and o.shape[1] == OTHER and len(pi) == S.ACT_DIM:
         return net
     new = S.ACT_DIM - len(pi)
-    net = {**net, "pi.weight": torch.cat([pi, pi.new_zeros(new, pi.shape[1])]), "pi.bias": torch.cat([bias, bias.new_full((new,), -8.0)])}
+    start = bias.new_tensor([-8.0 if i == S.STILL else S.RARELY for i in range(len(pi), S.ACT_DIM)])   # "still" is taught instead
+    net = {**net, "pi.weight": torch.cat([pi, pi.new_zeros(new, pi.shape[1])]), "pi.bias": torch.cat([bias, start])}
     if w.shape[1] == STATE + OLD_STATS + 1:                  # from before robot types
         cut = STATE + OLD_STATS
         w = torch.cat([w[:, :cut], w.new_zeros(len(w), STATS - OLD_STATS), w[:, cut:]], 1)

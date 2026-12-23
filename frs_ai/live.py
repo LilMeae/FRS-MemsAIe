@@ -59,7 +59,34 @@ class Special:
         return self.on
 
 
-def view_to_obs(view, local_id, robot, special=False, device="cpu"):
+class Intake:
+    """Is our intake pulled in? The game's "Intake in" key brings it in, where it stays until Intake is pressed.
+
+    With both pressed, in wins. The network holds Intake nearly always, which would undo one press at the next
+    decision, so a press keeps the intake in for HOLD decisions (a second): long enough to have an effect.
+    """
+    HOLD = 10
+
+    def __init__(self):
+        self.inside, self.left, self.presses = False, 0, 0
+
+    def see(self, stow, intake):
+        """Follow what was pressed, by us or by a person."""
+        self.inside = bool(stow or (self.inside and not intake))
+
+    def apply(self, inp):
+        """Our own controls, with the press held on."""
+        if inp["stow"]:
+            self.presses += not self.left
+            self.left = self.HOLD
+        if self.left:
+            self.left -= 1
+            inp = {**inp, "stow": True, "intake": False}
+        self.see(inp["stow"], inp["intake"])
+        return inp
+
+
+def view_to_obs(view, local_id, robot, special=False, device="cpu", stowed=False):
     robots = {"blue": [], "red": []}
     for r in view["robots"]:
         robots[r["alliance"]].append(r)
@@ -90,20 +117,22 @@ def view_to_obs(view, local_id, robot, special=False, device="cpu"):
     score = torch.tensor([[float((view["score"].get(a) or {}).get("total") or 0) for a in ("blue", "red")]], device=d)
     hubs = torch.tensor([[bool(view["hubs"][a]["active"]) for a in ("blue", "red")]], device=d)
     which = (torch.tensor([0], device=d), torch.tensor([me], device=d))
-    return build_obs(pos, vel, yaw, hop, cap, active, side, team, score, hubs, phase,
+    ego, oth, grids = build_obs(pos, vel, yaw, hop, cap, active, side, team, score, hubs, phase,
                      torch.tensor([float(view["clock"])], device=d), p[None][..., [0, 2]], floor[None],
                      torch.zeros(1, 6, device=d), torch.full((1, 6), robot["speed"], device=d), which,
                      torch.tensor(features(robot) + [float(special)], device=d), stat, kind)
+    return torch.cat([ego, torch.full((1, 1), float(stowed), device=d)], 1), oth, grids
 
 
 def action_to_input(a):
     a = [float(v) for v in a]
     c = lambda v: max(-1.0, min(1.0, v))
     on = lambda i: a[i] > 0.5
-    if len(a) > S.STILL and on(S.STILL):                    # exploring shakes the axes, so zero must be a choice of its own
+    a += [0.0] * (S.ACT_DIM - len(a))
+    if on(S.STILL):                   # exploring shakes the axes, so zero must be a choice of its own
         a[:S.N_AXES] = [0.0] * S.N_AXES
     return {"x": c(a[1]), "y": c(a[0]), "turn": -c(a[2]), "intake": on(3), "score": on(4), "outtake": on(5),
-            "climb": on(6), "block": on(7), "stow": False, "hood": False, "fieldRelative": True}
+            "climb": on(6), "block": on(7), "stow": on(S.STOW), "hood": False, "fieldRelative": True}
 
 
 @torch.no_grad()

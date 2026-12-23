@@ -26,11 +26,13 @@ from .stats import Tracker, record
 
 HZ = 10.0
 GAMMA, LAM = 0.9985, 0.98                                    # a reward 46 seconds away counts half
-HOLD, ZONE, MOVE_COST = 0.15, 0.10, 1.0                     # in points; see worth() and reward()
+HOLD, ZONE = 0.15, 0.10                                     # in points; see worth()
+MOVE_COST, ROUGH_COST = 1.0, 0.3                            # in points; see unsteady(). Much more for roughness and
+                                                            # the shaking of training would make shooting not worth it
 WIN_BONUS = 2.0                                             # a fifth of the robot's usual score; see rescale()
 PEOPLE = 0.75                                               # share of the copying that goes to matches by people, if any
 PULL, FADE = 0.1, 100                                       # training's pull towards them, halved every FADE updates
-SCHEME = 3                                                  # raise this when rewards change
+SCHEME = 4                                                  # raise this when rewards change
 DEV = torch.device("cuda" if torch.cuda.is_available() else "cpu")
 
 
@@ -50,15 +52,31 @@ def total(view, al):
     return float((view["score"].get(al) or {}).get("total") or 0)
 
 
+def rough(before, after):
+    """How suddenly the robot changed its movement in one decision, in m/s. Slowing down does not count.
+
+    Speeding up, swerving and shaking do. Braking is left out, so that stopping to shoot is never punished.
+    """
+    return max(0.0, math.dist(before, after) - max(0.0, math.hypot(*before) - math.hypot(*after)))
+
+
+def unsteady(before, after, robot):
+    """The cost of moving while shooting, in points: for speed (up to MOVE_COST) and for roughness (up to ROUGH_COST).
+
+    Both weigh fully on a robot that cannot shoot on the move. The best still pay a tenth. Standing still is free.
+    """
+    weight = 0.1 + 0.9 * (1 - robot["shoot_on_move"])
+    return weight * (MOVE_COST * min(1.0, math.hypot(*after) / robot["speed"]) + ROUGH_COST * min(1.0, rough(before, after)))
+
+
 def reward(prev, cur, robot, shooting):
-    """prev/cur: (own points, opponent points, fuel held, speed). In tenths of a point. shaped() adds the fuel.
+    """prev/cur: (own points, opponent points, fuel held, (velocity x, z)). In tenths of a point. shaped() adds the fuel.
 
     Zero-sum: a point for the opponents costs exactly what a point for us earns.
-    Shooting while driving costs up to MOVE_COST points a tick at full speed, scaled by how badly
-    this robot shoots on the move: nothing at 100%, the full amount at 0%, and zero when stopped.
+    Shooting costs extra while moving fast or roughly: see unsteady().
     """
     margin = (cur[0] - prev[0]) - (cur[1] - prev[1])
-    move = MOVE_COST * (1 - robot["shoot_on_move"]) * min(1.0, cur[3] / robot["speed"]) if shooting else 0.0
+    move = unsteady(prev[3], cur[3], robot) if shooting else 0.0
     return 0.1 * (margin - move)
 
 
@@ -147,7 +165,7 @@ async def play(win, net, robot, seconds=175.0, driver=None, greedy=False, mode="
     await (win.start_solo(robot) if mode == "singleplayer" else win.wait_match())
     tr = {k: [] for k in ("ego", "oth", "grid", "act", "logp", "val", "rew")}
     prev, score, oppo, al, t0, ticks = None, 0.0, 0.0, None, time.time(), 0
-    shooting, fire_speed, special, presses = False, [], live.Special(), 0
+    shooting, fire_speed, fire_rough, special, presses, intake = False, [], [], live.Special(), 0, live.Intake()
     seen, my_id, over, pace = Tracker(), None, False, Pace()
     try:
         while time.time() - t0 < seconds:
@@ -165,15 +183,15 @@ async def play(win, net, robot, seconds=175.0, driver=None, greedy=False, mode="
                 raise RuntimeError(f"playing {me['team']}, expected {robot['label']}")
             seen.update(v)
             my_id = me["id"]
-            obs = live.view_to_obs(v, me["id"], robot, special.read(me))
+            obs = live.view_to_obs(v, me["id"], robot, special.read(me), stowed=intake.inside)
             al = me["alliance"]
             sc, op = total(v, al), total(v, "red" if al == "blue" else "blue")
             hop = me["hopperFuel"] or 0
-            cur = (sc, op, hop, math.hypot(me["vel"][0], me["vel"][2]))
+            cur = (sc, op, hop, (me["vel"][0], me["vel"][2]))
             if prev is not None:                             # reward for the previous action
                 tr["rew"].append(reward(prev, cur, robot, shooting))
                 if shooting:
-                    fire_speed.append(cur[3])
+                    fire_speed.append(math.hypot(*cur[3])); fire_rough.append(rough(prev[3], cur[3]))
             prev, score, oppo = cur, max(score, sc), max(oppo, op)
             with torch.no_grad():
                 a, lp, val = net.act(*obs, greedy=greedy)
@@ -187,7 +205,7 @@ async def play(win, net, robot, seconds=175.0, driver=None, greedy=False, mode="
             down = float(a[0, 7]) > 0.5
             presses += down and not special.held
             special.press(down)
-            await win.send(live.action_to_input(a[0].tolist()), mode)
+            await win.send(intake.apply(live.action_to_input(a[0].tolist())), mode)
             ticks += 1
             await pace.wait()
     finally:
@@ -198,7 +216,8 @@ async def play(win, net, robot, seconds=175.0, driver=None, greedy=False, mode="
     tr["score"], tr["points_only"] = torch.tensor(score), torch.tensor(True)
     alone = len(seen.robots or ()) < 2 or all(r["alliance"] == al for r in seen.robots.values())
     tr["win"] = torch.tensor(0.0 if alone or not over else outcome(score, oppo))
-    return tr, {"score": score, "opp": oppo, "alliance": al, "robot": robot["label"], "special": presses,
+    return tr, {"score": score, "opp": oppo, "alliance": al, "robot": robot["label"], "special": presses, "stow": intake.presses,
+                "fire_rough": round(float(np.mean(fire_rough)), 3) if fire_rough else None,
                 "fire_speed": round(float(np.mean(fire_speed)), 2) if fire_speed else None, "steps": ticks, "hz": round(ticks / max(1e-3, time.time() - t0), 1),
                 "stats": seen.result(my_id, al) if al else {}}
 
@@ -221,10 +240,10 @@ def returns(tr):
 
 def with_still(act):
     """Add the "still" button to recorded actions: pressed when all three axes were let go."""
-    if act.shape[1] > live.S.STILL:
-        return act
-    act = torch.nn.functional.pad(act, (0, live.S.STILL - act.shape[1]))              # older buttons were off
-    return torch.cat([act, (act[:, :live.S.N_AXES].abs().amax(1, keepdim=True) < 0.1).to(act.dtype)], 1)
+    if act.shape[1] <= live.S.STILL:
+        act = torch.nn.functional.pad(act, (0, live.S.STILL - act.shape[1]))          # older buttons were off
+        act = torch.cat([act, (act[:, :live.S.N_AXES].abs().amax(1, keepdim=True) < 0.1).to(act.dtype)], 1)
+    return torch.nn.functional.pad(act, (0, live.S.ACT_DIM - act.shape[1])) if act.shape[1] < live.S.ACT_DIM else act
 
 
 def widen(d):
@@ -267,6 +286,9 @@ def imitate(net, demos, epochs=30, people=()):
         # The driver never uses the special, so give it a small chance (about 1% a tick) to be tried.
         net.pi.weight[7].zero_()
         net.pi.bias[7] = -4.6
+        if not D["act"][:, live.S.STOW].any():               # nor does it pull the intake in; recorded people may
+            net.pi.weight[live.S.STOW].zero_()
+            net.pi.bias[live.S.STOW] = live.S.RARELY
         net.log_std.fill_(-1.2)                              # explore gently around what it copied
         return {"samples": n, "train_loss": round(loss(train[:4096]).item(), 4), "test_loss": round(loss(test).item(), 4)}
 
@@ -281,7 +303,7 @@ def unlike(net, people, n=256):
     i = torch.randint(len(people["act"]), (n,))
     ego, oth, grid, act = (people[k][i].to(DEV) for k in ("ego", "oth", "grid", "act"))
     out, _ = net(ego, oth, grid)
-    # The robot special leaves no trace in replays, so nothing is learned about it.
+    # The robot special and pulling the intake in leave no trace in replays, so nothing is learned about them.
     seen = [3, 4, 5, 6, live.S.STILL]
     return ((torch.tanh(out[:, :3]) - act[:, :3]) ** 2).mean() \
         + torch.nn.functional.binary_cross_entropy_with_logits(out[:, seen], act[:, seen])
@@ -412,7 +434,7 @@ async def main(a):
     def keep(got, **about):                                  # history for `frs-ai dashboard`
         for _, i in got:
             others = [j for _, j in got] if about["room"] else [i]
-            record(RUNS / "matches.jsonl", {**about, **{k: i.get(k) for k in ("robot", "alliance", "score", "fire_speed", "special", "hz")},
+            record(RUNS / "matches.jsonl", {**about, **{k: i.get(k) for k in ("robot", "alliance", "score", "fire_speed", "fire_rough", "special", "stow", "hz")},
                                             **i.get("stats", {}), "mates": sum(j["alliance"] == i["alliance"] for j in others),
                                             "foes": sum(j["alliance"] != i["alliance"] for j in others)})
 

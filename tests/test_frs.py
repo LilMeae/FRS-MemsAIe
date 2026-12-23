@@ -80,10 +80,43 @@ def bot(som):
 
 
 def test_moving_while_shooting_costs_more_for_weak_movers():
-    still, fast = (0, 0, 10, 0.0), (0, 0, 10, BOT["speed"])
-    cost = [reward(still, still, bot(x), True) - reward(still, fast, bot(x), True) for x in (0.0, 0.5, 1.0)]
-    assert cost[0] > cost[1] > cost[2] == 0
-    assert reward(still, fast, bot(0.0), False) == reward(still, still, bot(0.0), False)   # driving is free otherwise
+    at = lambda *v: (0, 0, 10, v)
+    top = BOT["speed"]
+    cost = lambda som, before, after: -10 * reward(at(*before), at(*after), bot(som), True)
+    full = [cost(x, (top, 0), (top, 0)) for x in (0.0, 0.5, 1.0)]
+    assert abs(full[0] - 1) < 1e-6 and full[0] > full[1] > full[2] > 0      # even the best pay a little
+    assert abs(cost(0, (top / 2, 0), (top / 2, 0)) - 0.5) < 1e-6             # half the speed, half the cost
+    assert cost(0, (0, 0), (0, 0)) == 0
+    assert reward(at(0, 0), at(top, 0), bot(0.0), False) == 0                # driving is free otherwise
+
+
+def test_rough_movement_costs_but_braking_does_not():
+    from frs_ai.train import rough
+    assert rough((2, 0), (2, 0)) == rough((2, 0), (0, 0)) == rough((2, 2), (1, 1)) == 0
+    assert abs(rough((1, 0), (2, 0)) - 1) < 1e-9 and abs(rough((1, 0), (-1, 0)) - 2) < 1e-9
+    assert rough((1, 0), (.99, .1)) < 0.15 < rough((1, 0), (.7, .7))         # a gentle curve against a swerve
+    at = lambda *v: (0, 0, 10, v)
+    total = lambda path: sum(reward(at(*p), at(*q), bot(0.0), True) for p, q in zip(path, path[1:]))
+    assert total([(1, 0)] * 9) > total([(1, 0), (0, 1)] * 4 + [(1, 0)])      # the same speed, but swerving
+
+
+def test_pulling_the_intake_in():
+    from frs_ai import field as S
+    press = lambda *on: live.action_to_input([float(i in on) for i in range(S.ACT_DIM)])
+    assert press(S.STOW)["stow"] and not press(3)["stow"]
+    x = live.Intake()
+    assert x.apply(press(3))["intake"] and not x.inside
+    sent = [x.apply(press(3, S.STOW))] + [x.apply(press(3)) for _ in range(12)]          # intake held all along
+    assert [s["stow"] for s in sent] == [True] * 10 + [False] * 3
+    assert [s["intake"] for s in sent] == [False] * 10 + [True] * 3 and x.presses == 1 and not x.inside
+    x.see(True, True)
+    assert x.inside                                          # in wins, and it stays in until Intake is pressed
+    x.see(False, False)
+    assert x.inside
+    x.see(False, True)
+    assert not x.inside
+    a, b = (live.view_to_obs(view(), 0, BOT, stowed=s)[0] for s in (False, True))
+    assert (a != b).sum() == 1 and b[0, -1] == 1 and a.shape[1] == EGO
 
 
 def test_scoring_is_zero_sum():
@@ -365,14 +398,14 @@ def test_still_button_lets_go_of_the_sticks():
     stay = live.action_to_input([1, .5, -1, 1, 1, 0, 0, 0, 1])
     assert (go["x"], go["y"], go["turn"]) == (.5, 1, 1)
     assert stay["x"] == stay["y"] == stay["turn"] == 0 and stay["score"] and stay["intake"]
-    assert len(S.BUTTONS) + 3 == S.ACT_DIM == S.STILL + 1
+    assert len(S.BUTTONS) + 3 == S.ACT_DIM
 
 
 def test_recordings_say_when_the_robot_stood_still():
     from frs_ai.train import with_still
     act = torch.tensor([[.05, 0, 0, 1, 1, 0, 0], [.5, 0, 0, 1, 1, 0, 0], [0, 0, .5, 1, 1, 0, 0]])
     now = with_still(act)
-    assert now[:, -1].tolist() == [1, 0, 0] and now.shape == (3, 9) and with_still(now) is now
+    assert now[:, 8].tolist() == [1, 0, 0] and now.shape == (3, 10) and with_still(now) is now
     assert torch.equal(with_still(torch.cat([act, torch.ones(3, 1)], 1))[:, 7], torch.ones(3))     # the special is kept
 
 

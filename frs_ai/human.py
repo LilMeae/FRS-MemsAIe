@@ -28,6 +28,7 @@ def demonstration(steps, my_id):
     """steps: [(view, inputs)] of one match. The same record the AI makes of its own matches."""
     tr = {k: [] for k in ("ego", "oth", "grid", "act", "rew")}
     prev, shooting, special, robot, al = None, False, live.Special(), None, None
+    intake = live.Intake()
     for v, act in steps:
         if v["phase"] not in live.S.PHASE_ID:
             continue
@@ -35,10 +36,10 @@ def demonstration(steps, my_id):
         if me is None:
             break
         robot, al = BY_TEAM[me["team"]], me["alliance"]
-        for k, o in zip(("ego", "oth", "grid"), live.view_to_obs(v, my_id, robot, special.read(me))):
+        for k, o in zip(("ego", "oth", "grid"), live.view_to_obs(v, my_id, robot, special.read(me), stowed=intake.inside)):
             tr[k].append(o[0])
         hop = me["hopperFuel"] or 0
-        cur = (total(v, al), total(v, "red" if al == "blue" else "blue"), hop, math.hypot(me["vel"][0], me["vel"][2]))
+        cur = (total(v, al), total(v, "red" if al == "blue" else "blue"), hop, (me["vel"][0], me["vel"][2]))
         if prev is not None:
             tr["rew"].append(reward(prev, cur, robot, shooting))
         prev = cur
@@ -46,6 +47,7 @@ def demonstration(steps, my_id):
         depth = live.S.HALF_X - abs(me["pos"][0]) if (me["pos"][0] < 0) == (al == "blue") else 99
         shooting = act[4] > 0.5 and hop > 0 and depth < live.S.ZONE_DEPTH
         special.press(act[7] > 0.5)
+        intake.see(len(act) > live.S.STOW and act[live.S.STOW] > 0.5, act[3] > 0.5)
     if not tr["act"]:
         return None
     tr["rew"].append(0.0)
@@ -126,7 +128,7 @@ MODE_JS = """(() => {
 HUMAN_JS = """() => {
   const g = window.__frsHook && window.__frsHook.findGame();
   if (!g) return null;
-  const on = ['intake', 'score', 'outtake', 'climb', 'block'];
+  const on = ['intake', 'score', 'outtake', 'climb', 'block', 'stow'];
   if (!g.__watched) {
     let cur = g.input; const h = g.__watched = {n: 0, x: 0, y: 0, turn: 0, down: {}, field: true};
     Object.defineProperty(g, 'input', {configurable: true, enumerable: true, get() { return cur; }, set(v) {
@@ -145,7 +147,9 @@ HUMAN_JS = """() => {
 
 def input_to_action(i):
     """The game's input record as the network's outputs: the reverse of live.action_to_input."""
-    return [i["y"], i["x"], -i["turn"]] + [float(i[k]) for k in ("intake", "score", "outtake", "climb", "block")]
+    axes = [i["y"], i["x"], -i["turn"]]
+    still = float(max(map(abs, axes)) < 0.1)
+    return axes + [float(i[k]) for k in ("intake", "score", "outtake", "climb", "block")] + [still, float(i.get("stow", False))]
 
 
 async def watch(win):
@@ -168,7 +172,7 @@ async def watch(win):
         if playing and me and (steps or v["phase"] == "auto"):
             if not steps:
                 me_id, mode = me["id"], i and i["mode"]
-            steps.append((v, [0.0] * 8))
+            steps.append((v, [0.0] * live.S.ACT_DIM))
         await pace.wait()
 
 

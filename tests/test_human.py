@@ -9,7 +9,7 @@ import pytest
 import torch
 
 from frs_ai import cli, human, live, replay, train
-from frs_ai.model import Policy
+from frs_ai.model import EGO, Policy
 from test_frs import view
 
 TOP = 4.39                                               # 254's speed
@@ -137,7 +137,7 @@ def test_the_replays_command_reports_and_survives_bad_files(tmp_path, capsys):
 
 
 def test_inputs_and_actions_are_opposites():
-    a = [0.5, -0.25, 0.75, 1, 0, 0, 1, 0]
+    a = [0.5, -0.25, 0.75, 1, 0, 0, 1, 0, 0, 1]
     assert human.input_to_action(live.action_to_input(a)) == a
 
 
@@ -169,8 +169,8 @@ def test_recording_a_person(monkeypatch, mode, field, end, says):
 
 
 def batch(n, push):
-    return {"ego": torch.randn(n, train.STATE + train.STATS + 12), "oth": torch.zeros(n, 5, train.OTHER), "grid": torch.zeros(n, 2, 16, 32, dtype=torch.uint8),
-            "act": torch.tensor([[push, 0, 0, 1, 0, 0, 0, 0, 0.0]]).repeat(n, 1), "rew": torch.zeros(n)}
+    return {"ego": torch.randn(n, EGO), "oth": torch.zeros(n, 5, train.OTHER), "grid": torch.zeros(n, 2, 16, 32, dtype=torch.uint8),
+            "act": torch.tensor([[push, 0, 0, 1, 0, 0, 0, 0, 0, 0.0]]).repeat(n, 1), "rew": torch.zeros(n)}
 
 
 def test_people_outweigh_the_simple_driver():

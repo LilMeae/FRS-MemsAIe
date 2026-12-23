@@ -34,7 +34,7 @@ A running training keeps the code it started with. Stop and start it to use your
 
 - **Ban a robot:** add its label to `BANNED` in `robots.py`.
 - **Add a robot the game gained:** add it to `robots.json`. `label` is the text after "DRIVE" on its button, `card` the exact name-and-place line on its card, and `team` the id the game reports in a match. A match with the wrong `team` id is rejected. `type`, `shoots`, `tall`, `lanes`, `feeds` (metres) and `hang` come from the robot picker.
-- **Change the rewards:** edit `reward()`, `HOLD`, `ZONE`, `MOVE_COST` or `WIN_BONUS` in `train.py`. `HOLD` and `ZONE` apply to old recordings too. If rewards change much, raise `SCHEME`, so saved models first spend two updates learning to predict the new rewards. Existing models adapt as they keep training.
+- **Change the rewards:** edit `reward()`, `HOLD`, `ZONE`, `MOVE_COST`, `ROUGH_COST` or `WIN_BONUS` in `train.py`. `HOLD` and `ZONE` apply to old recordings too. If rewards change much, raise `SCHEME`, so saved models first spend two updates learning to predict the new rewards. Existing models adapt as they keep training.
 - **Add a button:** add it to the end of `BUTTONS` in `field.py` and map it in `action_to_input` in `live.py`.
 - **Add an input:** change `EGO` or `OTHER` in `model.py` and fill it in `build_obs`.
 

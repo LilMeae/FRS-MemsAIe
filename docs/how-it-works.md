@@ -14,7 +14,7 @@ train.py             a round of matches -> rewards -> PPO update -> next round
 
 The network always sees the field as the blue alliance; red robots get a view rotated by 180 degrees.
 
-- **Itself (53 numbers):** position, heading, speed, fuel held, direction to the hub, which hubs are active, score difference, clock and match phase; its robot's stats and type (turret or dumper, shooting direction, height, lanes, feeding range, climb level); whether its special is on; what it is doing, its shooter, and how much it has scored and passed
+- **Itself (54 numbers):** position, heading, speed, fuel held, direction to the hub, which hubs are active, score difference, clock and match phase; its robot's stats and type (turret or dumper, shooting direction, height, lanes, feeding range, climb level); whether its special is on; what it is doing, its shooter, and how much it has scored and passed; whether its intake is pulled in
 - **Every other robot (46 numbers each), teammate or opponent:**
   - *Place:* position on the field, and relative to itself both as seen on the field and in front of or beside it; heading; distance; whether they are touching
   - *Motion:* speed, relative velocity, and how fast it is closing in
@@ -28,7 +28,9 @@ Other robots go through an attention layer, so one model handles any number of t
 
 ## What it does
 
-Three axes (forward, right, turn) from -1 to 1, and six buttons: intake, score, outtake, climb, robot special and still. The special is a toggle: each new press switches it. What it does, if anything, depends on the robot.
+Three axes (forward, right, turn) from -1 to 1, and seven buttons: intake, score, outtake, climb, robot special, still and stow. The special is a toggle: each new press switches it. What it does, if anything, depends on the robot.
+
+**Stow** is the game's "Intake in" key: the intake goes in, pushing the fuel in front of it into the robot, and stays in until Intake is pressed. Because the AI holds Intake nearly all the time, each press keeps the intake in for at least a second. Replay files do not show this key, so the AI finds out by trying it now and then, or from matches saved with `frs-ai record` when a new model is made.
 
 **Still** lets go of all three axes. While training, the axes are shaken a little to try things out, so without this button a robot could never stand still to shoot. In recordings it counts as pressed when nobody touched the axes. Models from before it was added are taught it from the saved recordings when training starts; the rest of what they know stays the same.
 
@@ -39,7 +41,7 @@ Three axes (forward, right, turn) from -1 to 1, and six buttons: intake, score, 
 - **+1** for each point its alliance scores
 - **-1** for each point the opponents score. This is zero-sum: only the lead matters, and preventing a point is worth making one
 - **Moving fuel to better places**, see below
-- **Up to -1** for driving while shooting: `(1 - shoot on the move) x speed / top speed`. A robot rated 0% pays in full at top speed, one rated 95% almost nothing, and standing still is always free.
+- **Up to -1.3** for moving while shooting, see below
 
 At the end of a finished room match there is also a **win bonus**: plus a fifth of the robot's usual score for a win, minus the same for a loss, nothing for a tie. Solo matches have none, as there is nobody to beat. It counts for less the further away the end is; early on, the lead does the work.
 
@@ -54,6 +56,16 @@ Each ball has a worth, and the AI is paid when the total goes up and charged whe
 | Anywhere else | 0 |
 
 So plowing a ball home earns 0.10 at once and passing it home costs only 0.05, instead of paying off much later when it is scored. That makes it worth stocking up while the hub is inactive. Nothing here can be farmed: moving a ball back takes the pay away, and the end of the match takes back what is left, so over a whole match it adds up to the same for every way of playing. Only points win.
+
+### Moving while shooting
+
+Each decision with the score button held, in its own zone and with fuel, costs `weight x (speed + roughness)` (`unsteady()` in `train.py`):
+
+- **Speed:** up to 1 point, in proportion to the robot's top speed.
+- **Roughness:** up to 0.3 points, for how suddenly the movement changed since the last decision (full at 1 m/s). Speeding up, swerving and shaking count. Braking does not, so stopping to shoot is never punished.
+- **Weight:** 1 for a robot rated 0% at shooting on the move, falling to 0.1 for a perfect one, so even the best pay a little.
+
+Standing still is always free.
 
 ### Planning ahead
 

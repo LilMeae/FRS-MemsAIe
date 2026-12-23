@@ -28,7 +28,7 @@ def load(names, robot, exact=False):
 
 def keep(i, model, room):
     record(RUNS / "matches.jsonl", {"kind": "play", "model": model.removesuffix(".pt"), "room": room,
-                                    **{k: i.get(k) for k in ("robot", "alliance", "score", "fire_speed", "special", "hz")}, **i.get("stats", {})})
+                                    **{k: i.get(k) for k in ("robot", "alliance", "score", "fire_speed", "fire_rough", "special", "stow", "hz")}, **i.get("stats", {})})
 
 
 async def solo(names, robot, seconds, exact=False):
