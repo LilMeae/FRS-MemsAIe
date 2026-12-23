@@ -17,7 +17,7 @@ Start with `.\frs-ai check` and `.\frs-ai status`.
 | Computer gets hot | Use `--windows 2` or `3` and keep the vents clear |
 | Models fail to load with a size mismatch | They come from an older version with different inputs. Move them out of `runs/` and train again |
 
-**Can I move or resize the windows?** Yes, including tiling them. Do not minimise or close them, and do not click or type inside the game.
+**Can I move or resize the windows?** Yes, including tiling them. Do not minimise them, and do not click or type inside the game.
 
 **Can I use the computer meanwhile?** Yes. Keep it awake: training stops while it sleeps.
 

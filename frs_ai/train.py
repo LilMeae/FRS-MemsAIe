@@ -19,9 +19,10 @@ from playwright.async_api import async_playwright
 from . import live
 from .browser import SiteBlocked, Window
 from .driver import Driver
-from .model import STATE, STATS, Policy, upgrade_ego, upgrade_net
+from .model import OTHER, STATE, STATS, Policy, upgrade_ego, upgrade_net, widen_to
 from .paths import RUNS
 from .robots import from_stats, pick
+from .stats import Tracker, record
 
 HZ = 10.0
 GAMMA, LAM = 0.997, 0.95
@@ -89,6 +90,7 @@ async def play(win, net, robot, seconds=175.0, driver=None, greedy=False, mode="
     tr = {k: [] for k in ("ego", "oth", "grid", "act", "logp", "val", "rew")}
     prev, score, oppo, al, t0, ticks = None, 0.0, 0.0, None, time.time(), 0
     shooting, fire_speed, special, presses = False, [], live.Special(), 0
+    seen, my_id = Tracker(), None
     try:
         while time.time() - t0 < seconds:
             tick = time.time()
@@ -103,6 +105,8 @@ async def play(win, net, robot, seconds=175.0, driver=None, greedy=False, mode="
                 break
             if me["team"] != robot["team"]:
                 raise RuntimeError(f"playing {me['team']}, expected {robot['label']}")
+            seen.update(v)
+            my_id = me["id"]
             obs = live.view_to_obs(v, me["id"], robot, special.read(me))
             al = me["alliance"]
             sc, op = total(v, al), total(v, "red" if al == "blue" else "blue")
@@ -135,7 +139,8 @@ async def play(win, net, robot, seconds=175.0, driver=None, greedy=False, mode="
     tr = {k: torch.stack([torch.as_tensor(x) for x in xs]) for k, xs in tr.items() if xs}
     tr["score"] = torch.tensor(score)
     return tr, {"score": score, "opp": oppo, "alliance": al, "robot": robot["label"], "special": presses,
-                "fire_speed": round(float(np.mean(fire_speed)), 2) if fire_speed else None, "steps": ticks, "hz": round(ticks / max(1e-3, time.time() - t0), 1)}
+                "fire_speed": round(float(np.mean(fire_speed)), 2) if fire_speed else None, "steps": ticks, "hz": round(ticks / max(1e-3, time.time() - t0), 1),
+                "stats": seen.result(my_id, al) if al else {}}
 
 
 def gae(tr):
@@ -156,7 +161,7 @@ def returns(tr):
 
 def widen(d):
     """Older recordings lack newer inputs and buttons: fill in the robot's type; the buttons were off."""
-    return {**d, "ego": upgrade_ego(d["ego"]),
+    return {**d, "ego": upgrade_ego(d["ego"]), "oth": widen_to(d["oth"], OTHER),
             "act": torch.nn.functional.pad(d["act"], (0, live.S.ACT_DIM - d["act"].shape[1]))}
 
 
@@ -230,9 +235,10 @@ class Learner:
         self.loaded = self.path.exists() and not fresh
         if self.loaded:
             ck = torch.load(self.path, map_location=DEV, weights_only=True)
-            self.net.load_state_dict(upgrade_net(ck["net"]))
+            net = upgrade_net(ck["net"])
+            self.net.load_state_dict(net)
             self.st.update(ck["state"])                      # a file without "usual" re-learns its critic first
-            if ck.get("opt") and "usual" in ck["state"]:
+            if ck.get("opt") and "usual" in ck["state"] and net is ck["net"]:
                 self.opt.load_state_dict(ck["opt"])
 
     def copy(self, base):
@@ -263,6 +269,13 @@ async def main(a):
         row = {"time": time.strftime("%H:%M:%S"), **row}
         log.write(json.dumps(row) + "\n"); print(json.dumps(row), flush=True)
 
+    def keep(got, **about):                                  # history for `frs-ai dashboard`
+        for _, i in got:
+            others = [j for _, j in got] if about["room"] else [i]
+            record(RUNS / "matches.jsonl", {**about, **{k: i.get(k) for k in ("robot", "alliance", "score", "fire_speed", "special", "hz")},
+                                            **i.get("stats", {}), "mates": sum(j["alliance"] == i["alliance"] for j in others),
+                                            "foes": sum(j["alliance"] != i["alliance"] for j in others)})
+
     async def safe(w, coro):                                 # one bad page must not stop the others
         try:
             return await coro
@@ -270,6 +283,17 @@ async def main(a):
             raise                                            # but a block page stops everything
         except Exception as e:
             say({"window": w.index, "error": repr(e)[:300]})
+
+    async def windows_ready(wins):
+        """Reopen a window that was closed. If every one is closed, somebody wants training to end."""
+        gone = [w for w in wins if w.closed]
+        if len(gone) == len(wins):
+            say({"stopped": "every bot window was closed"})
+            return False
+        for w in gone:
+            say({"window": w.index, "reopening": True})
+            await w.connect()
+        return True
 
     usable = lambda rs: [r for r in rs if r and len(r[0].get("rew", [])) > 100]
 
@@ -310,10 +334,13 @@ async def main(a):
                 continue
             n = a.demos if a.demos is not None else 0 if saved else 3
             for k in range(n):
+                if not await windows_ready(wins):
+                    return
                 got = await (solo_round(wins, L.actor(), Driver) if L is solo else
                              room_round(wins, L.actor(), sizes[-1 - k % len(sizes)], Driver))
                 saved += [t for t, _ in got]
-                say({"model": L.name, "demo_scores": [[i["robot"], i["alliance"], i["score"]] for _, i in got], "hz": [i["hz"] for _, i in got]})
+                keep(got, kind="demonstration", model=L.name, room=L is uni)
+                say({"model": L.name, "demo_scores": [[i["robot"], i["alliance"], i["score"]] for _, i in got], "hz": [i["hz"] for _, i in got], "kept": True})
                 save(RUNS / file, saved)
             demos = []
             for part in ([saved] if L is solo else [solo_demos, saved]):
@@ -327,6 +354,8 @@ async def main(a):
 
         r = 0
         while not (RUNS / "STOP").exists() and (a.rounds < 0 or r < a.rounds):
+            if not await windows_ready(wins):
+                break
             L = solo if a.mode == "solo" or (a.mode == "both" and r % 2 == 0) else uni
             r += 1
             net = L.actor()
@@ -346,6 +375,7 @@ async def main(a):
             for _, i in got:
                 remember(L.st["usual"], i["robot"], i["score"])
             L.st["updates"] += 1
+            keep(got, kind="training", model=L.name, room=L is uni, update=L.st["updates"])
             L.st["matches"] += len(got) if L is solo else 1
             scores = [i["score"] for _, i in got]
             mean = sum(scores) / len(scores)
@@ -357,7 +387,7 @@ async def main(a):
             L.save()
             row = {"model": L.name, "update": L.st["updates"], "matches": L.st["matches"], "mean": round(mean, 1),
                    "avg": round(L.st["avg"], 1),
-                   "scores": [[i["robot"], i["alliance"], i["score"], i["fire_speed"], i["special"]] for _, i in got], "hz": min(i["hz"] for _, i in got), **info}
+                   "scores": [[i["robot"], i["alliance"], i["score"], i["fire_speed"], i["special"]] for _, i in got], "hz": min(i["hz"] for _, i in got), "kept": True, **info}
             if L is uni:
                 row["teams"] = "%dv%d" % tuple(sum(i["alliance"] == c for _, i in got) for c in ("blue", "red"))
             say(row)

@@ -20,7 +20,7 @@ frs-ai = "frs_ai.cli:main"
 packages = ["frs_ai"]
 
 [tool.setuptools.package-data]
-frs_ai = ["hook.js", "robots.json"]
+frs_ai = ["hook.js", "robots.json", "dashboard.html"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

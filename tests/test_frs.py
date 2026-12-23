@@ -18,7 +18,7 @@ def view(n_blue=1, n_red=0, flip=False):
     robots = []
     for i in range(n_blue + n_red):
         x, z, y = -5.0 + i, -2.0 + i * 0.7, 0.3 * i
-        robots.append(dict(id=i, alliance="blue" if i < n_blue else "red", local=i == 0, hopperFuel=8, hopperCapacity=47,
+        robots.append(dict(id=i, team=2910, state="INTAKING", firing=False, rpm=0, alliance="blue" if i < n_blue else "red", local=i == 0, hopperFuel=8, hopperCapacity=47,
                            pos=[x, 0, z], vel=[1, 0, .5], quat=[0, math.sin(y / 2), 0, math.cos(y / 2)]))
     fuel = [[float(a), .075, float(b)] for a, b in (torch.rand(504, 2, generator=g) - .5) * torch.tensor([15., 7.])]
     v = dict(phase="shift2", clock=12.0, robots=robots, hubs=dict(blue=dict(active=True), red=dict(active=False)),
@@ -142,22 +142,26 @@ def test_types_tell_robots_apart():
     assert len({tuple(features(r)) for r in POOL}) == len(POOL)
 
 
-def test_older_models_play_the_same_after_the_upgrade():
+@pytest.mark.parametrize("version", ["before types", "before status"])
+def test_older_models_play_the_same_after_the_upgrade(version):
     from frs_ai import model as M
     from frs_ai.robots import features
-    cut, robot = M.STATE + M.OLD_STATS, POOL[5]
-    net = M.Policy().eval()
-    old = dict(net.state_dict())
-    old["ego.0.weight"] = torch.cat([old["ego.0.weight"][:, :cut], old["ego.0.weight"][:, -1:]], 1)
-    ego = torch.randn(4, cut + 1)
-    ego[:, M.STATE:cut] = torch.tensor(features(robot)[:M.OLD_STATS])
-    now = M.upgrade_ego(ego)
-    assert now.shape == (4, M.EGO) and torch.equal(now[:, -1], ego[:, -1])
-    assert torch.allclose(now[0, M.STATE:-1], torch.tensor(features(robot)))
-    want = torch.relu(torch.nn.functional.linear(ego, old["ego.0.weight"], old["ego.0.bias"]))
-    net.load_state_dict(M.upgrade_net(old))
-    assert torch.allclose(net.ego(now), want, atol=1e-5)
-    assert M.upgrade_ego(now) is now
+    n, robot = M.OLD_STATS if version == "before types" else M.STATS, POOL[5]
+    net, cut = M.Policy().eval(), M.STATE + n
+    old = {k: v.clone() for k, v in net.state_dict().items()}
+    w = old["ego.0.weight"]
+    old["ego.0.weight"] = torch.cat([w[:, :cut], w[:, M.STATE + M.STATS:M.STATE + M.STATS + 1]], 1)
+    old["other.0.weight"] = old["other.0.weight"][:, :11]
+    ego, oth = torch.randn(4, cut + 1), torch.randn(4, 5, 11)
+    ego[:, M.STATE:cut] = torch.tensor(features(robot)[:n])
+    now, others = M.upgrade_ego(ego), M.widen_to(oth, M.OTHER)
+    assert now.shape == (4, M.EGO) and torch.equal(now[:, M.STATE + M.STATS], ego[:, -1])
+    assert torch.allclose(now[0, M.STATE:M.STATE + M.STATS], torch.tensor(features(robot)))
+    want = [torch.nn.functional.linear(x, old[k + ".0.weight"], old[k + ".0.bias"]) for x, k in ((ego, "ego"), (oth, "other"))]
+    up = M.upgrade_net(old)
+    net.load_state_dict(up)
+    assert torch.allclose(net.ego[0](now), want[0], atol=1e-5) and torch.allclose(net.other[0](others), want[1], atol=1e-5)
+    assert M.upgrade_ego(now) is now and M.upgrade_net(up) is up
 
 
 def test_weak_and_strong_robots_teach_equally():
@@ -172,14 +176,73 @@ def test_weak_and_strong_robots_teach_equally():
 
 
 def test_recordings_know_their_robot_and_score():
-    from frs_ai.model import EGO, STATE
+    from frs_ai.model import EGO, STATE, STATS
     from frs_ai.robots import features
     from frs_ai.train import recorded
     ego = torch.zeros(5, EGO)
-    ego[:, STATE:-1] = torch.tensor(features(POOL[7]))
+    ego[:, STATE:STATE + STATS] = torch.tensor(features(POOL[7]))
     ego[:, 15] = torch.tensor([0, .4, .1, .7, 0])        # we score 40, they 30, we 60, they 70
     tr = {"ego": ego, "rew": torch.zeros(5)}
     label, score = recorded(tr)
     assert label == POOL[7]["label"] and abs(score - 100) < 0.01
     assert recorded({**tr, "score": torch.tensor(123.0)})[1] == 123
     assert abs(recorded({"ego": ego * 0 + ego[:1], "rew": torch.full((5,), 10.0)})[1] - 500) < 0.01
+
+
+def test_every_robot_is_fully_visible():
+    """Friend and opponent: place, motion, load, what it is doing, what it has scored, and what kind it is."""
+    from frs_ai.model import OTHER, PLACE
+    from frs_ai.robots import features
+    from frs_ai.stats import ACTIONS, STATUS
+    v = view(2, 2)
+    v["drivers"] = [{"robot": i, "fuel": 20 * i, "fed": 10 * i} for i in range(4)]
+    for r, state in zip(v["robots"], ("INTAKING", "IDLE", "SHOOTING", "OUTTAKE")):
+        r["state"] = state
+    v["robots"][2].update(firing=True, rpm=3000, hopperFuel=47, team=1690)
+    oth = live.view_to_obs(v, 0, BOT)[1][0]
+    seen = {round(float(o[PLACE + len(ACTIONS) + 2]) * 200): o for o in oth if o[0]}        # keyed by balls scored
+    assert oth.shape[1] == OTHER and set(seen) == {20, 40, 60}
+    assert [bool(seen[k][1]) for k in (20, 40, 60)] == [True, False, False]                   # one mate, two opponents
+    foe = seen[40]
+    did = lambda o: ACTIONS[int(o[PLACE:PLACE + len(ACTIONS)].argmax())]
+    assert (did(seen[20]), did(foe), did(seen[60])) == ("idle", "shooting", "passing")
+    assert foe[PLACE + len(ACTIONS)] == 1 and abs(foe[PLACE + len(ACTIONS) + 1] - .75) < 1e-6 and abs(foe[PLACE + len(ACTIONS) + 3] - .1) < 1e-6
+    assert foe[9] == 1 and foe[19] == 1 and abs(foe[18] - .94) < 1e-6                         # full hopper, 47 fuel
+    assert torch.allclose(foe[PLACE + STATUS:], torch.tensor(features(next(r for r in ALL if r["team"] == 1690))))
+    x, z = v["robots"][2]["pos"][::2]
+    assert abs(foe[11] * 8.270494 - x) < 1e-4 and abs(foe[12] * 4.034663 - z) < 1e-4
+
+
+def test_state_names_of_different_robots():
+    from frs_ai.stats import doing
+    want = {"SCORING_ON_THE_MOVE": "shooting", "SHOOTING": "shooting", "AIMING": "aiming", "INTAKING": "intaking",
+            "OUTTAKE": "passing", "DISABLED": "disabled", "DEFAULT_STATE": "idle", "IDLE": "idle", None: "idle"}
+    assert {k: doing(k) for k in want} == want
+
+
+def test_tracker_follows_balls_points_and_fouls():
+    from frs_ai.stats import Tracker
+    v = view(1, 1)
+    blue, red = v["robots"]
+    blue["pos"], red["pos"] = [-6, 0, 0], [0, 0, 0]                       # blue in its zone, red in the middle
+    v["fuel"]["pos"][0:12] = [-6, .5, 0] * 3 + [0, .5, 0]
+    where, t = v["fuel"]["where"], Tracker()
+
+    def step(changes, **kw):
+        for ball, w in changes.items():
+            where[ball] = w
+        for k, x in kw.items():
+            v["score"][k].update(x)
+        t.update(v)
+    step({0: 2, 1: 2, 2: 2, 3: 2})
+    step({0: 1, 1: 1, 2: 3, 3: 1})                                        # blue shoots three; red passes one
+    step({0: 3, 1: 0, 3: 0}, blue={"total": 11})                          # two in, one missed
+    v["phase"], v["drivers"] = "gap", [{"robot": 0, "fuel": 2, "fed": 0}]
+    step({}, blue={"total": 12})                                          # lands late: still counts for shift 2
+    v["phase"] = "shift3"
+    step({}, red={"total": 9, "foulPoints": 5})                           # blue fouls: red gets the points
+    b, r = t.result(0, "blue"), t.result(1, "red")
+    assert (b["shots"], b["made"], b["accuracy"], b["scored"]) == (3, 2, 0.667, 2)
+    assert (r["shots"], r["passes"], r["accuracy"]) == (0, 1, None)
+    assert b["phases"]["shift2"] == 12 and b["opp_phases"]["shift3"] == 5
+    assert (b["fouls"], b["foul_points"], b["fouls_drawn"]) == (1, 5, 0) and (r["fouls"], r["foul_points_drawn"]) == (0, 5)

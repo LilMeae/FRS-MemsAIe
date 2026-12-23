@@ -3,6 +3,7 @@ import argparse
 import pytest
 
 from frs_ai import cli
+from frs_ai.model import EGO, OTHER
 from frs_ai.robots import BANNED
 
 
@@ -74,7 +75,7 @@ def test_new_models_learn_from_the_right_demonstrations(monkeypatch, tmp_path):
     calls, copied = [], {}
 
     class Win:
-        def __init__(self, pw, index): self.index, self.gpu = index, "test"
+        def __init__(self, pw, index): self.index, self.gpu, self.closed = index, "test", False
         async def connect(self): return self
         async def host_room(self, r): return "ABCD"
         async def join_room(self, code, r): pass
@@ -82,7 +83,7 @@ def test_new_models_learn_from_the_right_demonstrations(monkeypatch, tmp_path):
 
     async def play(w, net, robot, seconds, driver=None, mode="singleplayer"):
         calls.append((mode, driver is not None))
-        return ({"rew": torch.full((200,), float(mode == "private_room")), "ego": torch.zeros(200, train.STATE + train.STATS + 1), "act": torch.zeros(200, train.live.S.ACT_DIM)},
+        return ({"rew": torch.full((200,), float(mode == "private_room")), "ego": torch.zeros(200, EGO), "act": torch.zeros(200, train.live.S.ACT_DIM), "oth": torch.zeros(200, 5, OTHER)},
                 {"robot": "254", "alliance": "blue", "score": 1.0, "hz": 9})
 
     def imitate(net, demos):
@@ -125,14 +126,14 @@ def test_specialists_copy_the_shared_model_and_leave_it_alone(monkeypatch, tmp_p
     from frs_ai import play, train
 
     class Win:
-        def __init__(self, pw, index): self.index, self.gpu = index, "test"
+        def __init__(self, pw, index): self.index, self.gpu, self.closed = index, "test", False
         async def connect(self): return self
     used = []
 
     async def match(w, net, robot, seconds, driver=None, mode="singleplayer"):
         used.append(robot["label"])
         n = 128
-        return ({"ego": torch.randn(n, train.STATE + train.STATS + 1), "oth": torch.zeros(n, 5, 11), "grid": torch.zeros(n, 2, 16, 32, dtype=torch.uint8),
+        return ({"ego": torch.randn(n, EGO), "oth": torch.zeros(n, 5, OTHER), "grid": torch.zeros(n, 2, 16, 32, dtype=torch.uint8),
                  "act": torch.zeros(n, 8), "logp": torch.zeros(n), "val": torch.zeros(n), "rew": torch.rand(n)},
                 {"robot": robot["label"], "alliance": "blue", "score": 50.0, "hz": 9, "fire_speed": None, "special": 0})
     for m in (train, play):
@@ -152,3 +153,46 @@ def test_specialists_copy_the_shared_model_and_leave_it_alone(monkeypatch, tmp_p
     assert play.load(["solo"], cli.robot("2910 V2"), exact=True)[1] == "solo.pt"
     with pytest.raises(SystemExit):
         cli.main(["train", "--robot", "254", "--imitate"])
+
+
+def test_closed_windows_are_reopened_unless_all_are_closed(monkeypatch, tmp_path):
+    import asyncio
+    from frs_ai import train
+    opened, played = [], []
+
+    class Win:
+        def __init__(self, pw, index): self.index, self.gpu, self.closed = index, "test", True
+        async def connect(self):
+            opened.append(self.index)
+            self.closed = False
+            return self
+
+    async def match(w, net, robot, seconds, driver=None, mode="singleplayer"):
+        played.append(w.index)
+        w.closed = w.index == 1 or len(played) > 2                  # one window closes, then both
+        raise RuntimeError("closed")
+    monkeypatch.setattr(train, "Window", Win)
+    monkeypatch.setattr(train, "play", match)
+    monkeypatch.setattr(train, "RUNS", tmp_path)
+    monkeypatch.setattr(train.asyncio, "sleep", lambda s, real=asyncio.sleep: real(0))
+    train.Learner("solo").save()
+    asyncio.run(asyncio.wait_for(train.main(cli.parser().parse_args(["train", "--mode", "solo", "--windows", "2"])), 60))
+    assert opened == [0, 1, 1] and played == [0, 1, 0, 1]
+    assert "every bot window was closed" in (tmp_path / "log.jsonl").read_text()
+
+
+def test_dashboard_holds_old_and_new_matches(monkeypatch, tmp_path):
+    import json
+    from frs_ai.stats import record
+    monkeypatch.setattr(cli, "RUNS", tmp_path)
+    old = [{"demo_scores": {"254#0": 50.0}, "hz": [8]},
+           {"model": "unified", "update": 1, "matches": 1, "mean": 15, "hz": 8, "teams": "1v1", "scores": [["254", "blue", 10.0, 0.5, 3], ["254", "red", 20.0, None, 1]]},
+           {"model": "solo", "update": 9, "matches": 1, "mean": 1, "hz": 8, "kept": True, "scores": [["254", "blue", 1.0, 0, 0]]}, {"window": 0, "error": "x"}]
+    (tmp_path / "log.jsonl").write_text("\n".join(map(json.dumps, old)))
+    record(tmp_path / "matches.jsonl", {"kind": "training", "model": "</script>", "robot": "1690", "score": 5})
+    h = cli.history()
+    assert [(r["robot"], r["score"]) for r in h] == [("254", 50), ("254", 10), ("254", 20), ("1690", 5)]     # no match twice
+    assert (h[1]["opp"], h[1]["foes"], h[0]["foes"]) == (20, 1, 0)
+    page = cli.dashboard_page()
+    data = page.split('type="application/json">')[1].split("</script>")[0]
+    assert json.loads(data)["rows"] == h and json.loads(data)["types"]["1690"] == "turret"

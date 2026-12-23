@@ -1,8 +1,8 @@
 """Observations and the end-to-end policy network.
 
 Observation for one robot, always seen as if it were blue (red is rotated 180 degrees):
-  ego     (EGO,)            own pose, hopper, hub, score, phase and clock
-  others  (5, OTHER)        every other robot, relative to us; masked when absent
+  ego     (EGO,)            own pose, hopper, hub, score, phase, clock, robot type and live status
+  others  (5, OTHER)        every other robot: where it is, its load, status and type; masked when absent
   grids   (2, 16, 32)       floor fuel: whole field, and a fine patch in the robot's own frame
 """
 from __future__ import annotations
@@ -15,15 +15,19 @@ import torch.nn.functional as F
 
 from . import field as S
 from .robots import ALL, features, from_stats
+from .stats import STATUS
 
 STATE, STATS = 28, len(features(ALL[0]))
-EGO, OTHER, GW, GH = STATE + STATS + 1, 11, 32, 16   # EGO: match state, our robot's stats, special on/off
+PLACE = 22                                           # position, motion and load of another robot
+EGO = STATE + STATS + 1 + STATUS                     # match state, our robot's stats, special on/off, live status
+OTHER = PLACE + STATUS + STATS                       # the same for every other robot, friend or opponent
+GW, GH = 32, 16
 OLD_STATS = 8                                        # files from before robot types hold only the first 8 stats
 LOCAL_CELL = 0.2  # metres per cell of the robot-frame patch (6.4 m x 3.2 m)
 
 
 def build_obs(pos, vel, yaw, hop, cap, active, side, team, score, hub_active, phase, clock,
-              fuel, on_floor, climb_t, speed, which=None, robot=None):
+              fuel, on_floor, climb_t, speed, which=None, robot=None, status=None, stats=None):
     """All inputs batched over n matches; returns one row per playing robot."""
     n, R, d = pos.shape[0], pos.shape[1], pos.device
     flip = -side[None]                                   # +1 for blue, -1 for red
@@ -45,15 +49,29 @@ def build_obs(pos, vel, yaw, hop, cap, active, side, team, score, hub_active, ph
     ego = torch.cat([ego, F.one_hot(phase, len(S.PHASES)).float()[:, None].expand(n, R, -1)], -1)
 
     robot = torch.zeros(STATS + 1, device=d) if robot is None else robot
-    ego = torch.cat([ego, robot.expand(n, R, STATS + 1)], -1)
+    status = torch.zeros(n, R, STATUS, device=d) if status is None else status
+    stats = torch.zeros(n, R, STATS, device=d) if stats is None else stats
+    ego = torch.cat([ego, robot.expand(n, R, STATS + 1), status], -1)
     rel, relv = cp_pair(cp, pos, flip), cp_pair(cv, vel, flip)
     ry = yaw[:, None] + torch.where(side > 0, math.pi, 0.0)[None, :, None]
     mate = (team[None, :] == team[:, None]).float()[None].expand(n, R, R)
+    dist = rel.norm(dim=-1)
+    ahead = rel[..., 0] * cos[..., None] - rel[..., 1] * sin[..., None]   # in our own robot's frame, as in the close-up map
+    beside = rel[..., 0] * sin[..., None] + rel[..., 1] * cos[..., None]
+    theirs = pos[:, None] * flip[:, :, None, None]                        # where they are on the field, seen as blue
+    home = pos * flip[..., None]                                          # the same, seen from their own alliance
+    each = lambda x: x[:, None].expand(n, R, R)
     oth = torch.stack([
         active[:, None].expand(n, R, R).float(), mate, rel[..., 0] / 8, rel[..., 1] / 4,
         rel.norm(dim=-1) / 8, relv[..., 0] / 5, relv[..., 1] / 5, torch.cos(ry), torch.sin(ry),
         (hop / cap)[:, None].expand(n, R, R), hub_active[:, team].float()[:, None].expand(n, R, R),
+        theirs[..., 0] / S.HALF_X, theirs[..., 1] / S.HALF_Z, ahead / 8, beside / 8,
+        -(rel * relv).sum(-1) / dist.clamp(min=0.1) / 5, (dist < 1.2).float(),   # closing in on us; touching us
+        each(vel.norm(dim=-1)) / 5, each(hop) / 50, each((hop >= cap).float()),
+        each((S.HALF_X + home[..., 0] < S.ZONE_DEPTH).float()), each((home - hub).norm(dim=-1)) / 8,
     ], -1)
+    assert oth.shape[-1] == PLACE
+    oth = torch.cat([oth, status[:, None].expand(n, R, R, STATUS), stats[:, None].expand(n, R, R, STATS)], -1)
     oth = oth * oth[..., :1]
     idx = torch.tensor([[j for j in range(R) if j != i] for i in range(R)], device=d)
     oth = oth.gather(2, idx[None, :, :, None].expand(n, R, R - 1, OTHER))
@@ -138,20 +156,29 @@ class Policy(nn.Module):
         return ax.log_prob(a[..., :3]).sum(-1) + bt.log_prob(a[..., 3:]).sum(-1)
 
 
+def widen_to(x, n):
+    return torch.nn.functional.pad(x, (0, n - x.shape[-1])) if x.shape[-1] < n else x
+
+
 def upgrade_ego(ego):
-    """Bring recorded observations from before robot types up to date."""
-    if ego.shape[1] == EGO:
-        return ego
-    stats = ego[0, STATE:STATE + OLD_STATS].tolist()
-    now = torch.tensor(features(from_stats(stats)), dtype=ego.dtype).expand(len(ego), -1)
-    special = ego[:, STATE + OLD_STATS:] if ego.shape[1] > STATE + OLD_STATS else torch.zeros(len(ego), 1)
-    return torch.cat([ego[:, :STATE], now, special], 1)
+    """Bring older recorded observations up to date. What was not recorded then (live status) stays zero."""
+    if ego.shape[1] <= STATE + OLD_STATS + 1:                # from before robot types
+        stats = ego[0, STATE:STATE + OLD_STATS].tolist()
+        now = torch.tensor(features(from_stats(stats)), dtype=ego.dtype).expand(len(ego), -1)
+        special = ego[:, STATE + OLD_STATS:] if ego.shape[1] > STATE + OLD_STATS else torch.zeros(len(ego), 1)
+        ego = torch.cat([ego[:, :STATE], now, special], 1)
+    return widen_to(ego, EGO)
 
 
 def upgrade_net(net):
-    """Older models get the new inputs with zero weight: they play exactly as before, then learn to use them."""
-    w = net["ego.0.weight"]
-    if w.shape[1] == STATE + OLD_STATS + 1:
+    """Older models get the new inputs with zero weight: they play exactly as before, then learn to use them.
+
+    Returns the same object when there was nothing to change.
+    """
+    w, o = net["ego.0.weight"], net["other.0.weight"]
+    if w.shape[1] == EGO and o.shape[1] == OTHER:
+        return net
+    if w.shape[1] == STATE + OLD_STATS + 1:                  # from before robot types
         cut = STATE + OLD_STATS
-        net = {**net, "ego.0.weight": torch.cat([w[:, :cut], w.new_zeros(len(w), STATS - OLD_STATS), w[:, cut:]], 1)}
-    return net
+        w = torch.cat([w[:, :cut], w.new_zeros(len(w), STATS - OLD_STATS), w[:, cut:]], 1)
+    return {**net, "ego.0.weight": widen_to(w, EGO), "other.0.weight": widen_to(o, OTHER)}

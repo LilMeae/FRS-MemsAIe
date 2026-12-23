@@ -11,7 +11,10 @@ import torch
 
 from . import field as S
 from .model import build_obs
-from .robots import features
+from .robots import ALL, features
+from .stats import STATUS, status
+
+BY_TEAM = {r["team"]: features(r) for r in ALL}
 
 ALLOWED_MODES = {"singleplayer", "private_room", "multiplayer", "leaderboard"}
 
@@ -63,6 +66,8 @@ def view_to_obs(view, local_id, robot, special=False, device="cpu"):
     d = torch.device(device)
     z = lambda *s: torch.zeros(*s, device=d)
     pos, vel, yaw, hop = z(1, 6, 2), z(1, 6, 2), z(1, 6), z(1, 6)
+    stat, kind = z(1, 6, STATUS), z(1, 6, len(features(robot)))
+    drivers = {x["robot"]: x for x in view.get("drivers") or []}
     cap, active, me = torch.full((1, 6), 47.0, device=d), torch.zeros(1, 6, dtype=torch.bool, device=d), None
     for base, al in ((0, "blue"), (3, "red")):
         rs = sorted(robots[al], key=lambda r: r["id"] != local_id)[:3]  # never drop ourselves
@@ -71,6 +76,9 @@ def view_to_obs(view, local_id, robot, special=False, device="cpu"):
             vel[0, i] = torch.tensor([r["vel"][0], r["vel"][2]])
             yaw[0, i] = heading(r["quat"])
             hop[0, i], cap[0, i] = r.get("hopperFuel") or 0, r.get("hopperCapacity") or 47
+            stat[0, i] = torch.tensor(status(r, drivers.get(r["id"])))
+            if r["team"] in BY_TEAM:
+                kind[0, i] = torch.tensor(BY_TEAM[r["team"]])
             active[0, i] = True
             if r["id"] == local_id:
                 me = i
@@ -89,7 +97,7 @@ def view_to_obs(view, local_id, robot, special=False, device="cpu"):
     return build_obs(pos, vel, yaw, hop, cap, active, side, team, score, hubs, phase,
                      torch.tensor([float(view["clock"])], device=d), p[None][..., [0, 2]], floor[None],
                      z(1, 6), torch.full((1, 6), robot["speed"], device=d), which,
-                     torch.tensor(features(robot) + [float(special)], device=d))
+                     torch.tensor(features(robot) + [float(special)], device=d), stat, kind)
 
 
 def action_to_input(a):

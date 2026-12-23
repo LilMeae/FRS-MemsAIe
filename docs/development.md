@@ -11,6 +11,8 @@
 | `frs_ai/hook.js` | Finds the game's state inside the page |
 | `frs_ai/live.py` | Game state to observation, action to game input; refuses ranked |
 | `frs_ai/model.py` | Observation layout and the network |
+| `frs_ai/stats.py` | What each robot is doing, and match statistics (accuracy, fouls, points per period) |
+| `frs_ai/dashboard.html` | The stats page; `frs-ai dashboard` fills in the data |
 | `frs_ai/driver.py` | Hand-written driver for demonstrations |
 | `frs_ai/robots.py`, `robots.json` | Robot list, stats and the banned robot |
 | `frs_ai/field.py` | Field measurements, match phases, list of actions |

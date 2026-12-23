@@ -43,9 +43,10 @@ STATE_JS = """() => {
     hubs: v.hubs && {blue: {active: v.hubs.blue.active}, red: {active: v.hubs.red.active}},
     robots: (v.robots || []).map(r => ({id: r.id, team: r.team, alliance: r.alliance, local: !!r.local,
       pos: Array.from(r.pos), quat: Array.from(r.quat), vel: Array.from(r.vel), state: r.state,
-      hopperFuel: r.hopperFuel, hopperCapacity: r.hopperCapacity,
+      hopperFuel: r.hopperFuel, hopperCapacity: r.hopperCapacity, rpm: r.drumRpm, firing: !!(r.gate && r.gate.open),
       blocker: r.local && r.team === 1323 && r.parts ? Array.from(r.parts).slice(91, 98) : null})),
     fuel: f && {count: f.count, pos: Array.from(f.pos), where: f.where ? Array.from(f.where) : null},
+    drivers: (v.drivers || []).map(d => ({robot: d.robot, fuel: d.fuel, fed: d.fed})),
     input: g.input && {...g.input}};
 }"""
 
@@ -107,6 +108,10 @@ class Window:
         except OSError:
             return False
 
+    @property
+    def closed(self):
+        return self.page.is_closed() or not self.browser.is_connected()
+
     async def open(self):
         await self.page.goto(URL, wait_until="domcontentloaded", timeout=60000)
         t = ""
@@ -144,10 +149,21 @@ class Window:
                 if attempt:
                     raise
 
+    async def multiplayer(self):
+        """Open the multiplayer menu. The page can ignore a click while it is still loading, so check and repeat."""
+        await self.open()
+        for _ in range(4):
+            await self.click("MULTIPLAYER")
+            try:
+                return await self.page.get_by_role("radio", name=re.compile(r"^\s*Private\s*$", re.I)).first.wait_for(state="attached", timeout=4000)
+            except Exception:
+                if not re.search(r"\bSINGLEPLAYER\b", await self.text()):
+                    raise
+        raise RuntimeError("the multiplayer menu did not open")
+
     async def host_room(self, robot):
         """Create a private room (checked before creating) and return its code."""
-        await self.open()
-        await self.click("MULTIPLAYER")
+        await self.multiplayer()
         await self.click("Private", role="radio")
         private = self.page.get_by_role("radio", name=re.compile(r"^\s*Private\s*$", re.I)).first
         if await private.get_attribute("aria-checked") != "true":
@@ -168,8 +184,7 @@ class Window:
     async def join_room(self, code, robot):
         if not re.fullmatch(r"[A-Z0-9]{4}", code):
             raise ValueError("room codes are 4 letters or digits")
-        await self.open()
-        await self.click("MULTIPLAYER")
+        await self.multiplayer()
         await self.page.locator("input[placeholder*='code' i]").first.fill(code)
         await self.click("JOIN")
         await self.room_robot(robot)

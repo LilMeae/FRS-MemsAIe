@@ -30,9 +30,30 @@ Shows whether training is running, the number of updates and matches, the averag
 
 Below each shared model, one line for turrets and one for dumpers compares every robot's later matches with its own earlier ones. If one type keeps falling behind the other, the shared model is not serving it well. `--robots` lists every robot. Robots need 4 matches before they are compared, and small numbers still swing a lot.
 
+## dashboard
+
+Writes `runs/dashboard.html` and opens it in your browser (`--no-open` only writes it). It is one self-contained file, works offline, and can be made while training runs. Run the command again for newer data.
+
+- **Filters** at the top apply to everything below: latest matches, robot (all, all turrets, all dumpers, or one), model, and where the matches came from.
+- **Points in each period:** own alliance and opponents in auto, transition, shifts 1-4 and endgame; and how the match time was spent.
+- **Robots compared:** pick any stat to rank the robots by it. Click a robot to filter to it.
+- **Every stat over time:** with one robot chosen, it is drawn against all robots.
+- **All numbers by robot:** every stat for every robot; click a heading to sort.
+
+| Stat | How it is measured |
+|---|---|
+| Accuracy | Balls that reached the hub, out of balls the robot fired from its own alliance zone. Found by following each ball about 9 times a second, so it can be off by a few percent. Averages pool all shots. |
+| Balls scored, balls passed | The game's own count for each robot |
+| Fouls | Times the opponents' foul points went up. The game reports foul points, not each foul, so two at once count as one. They belong to the whole alliance. |
+| Foul points given away | Foul points listed under the opponents, taken to be the ones our alliance caused |
+| Points in a period | The alliance's points. Balls landing in the pause after auto count as auto. |
+| Win rate, opponent stats | Room matches only; a tie counts as half |
+
+A room match counts once for every bot in it. Matches from before this feature have only score, speed while shooting and special presses, and show "not recorded" elsewhere. The raw data is `runs/matches.jsonl`, one line per robot per match.
+
 ## stop
 
-Asks training to finish its current matches (up to 3 minutes), save and exit. Ctrl+C in the training window stops at once and loses only the matches being played.
+Asks training to finish its current matches (up to 3 minutes), save and exit. Ctrl+C in the training window stops at once and loses only the matches being played. Closing every bot window also ends training; if only some are closed, they are reopened.
 
 ## play
 

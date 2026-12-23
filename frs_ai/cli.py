@@ -8,9 +8,11 @@ import re
 import socket
 import sys
 import time
+import webbrowser
+from pathlib import Path
 
 from .paths import ROOT, RUNS, chrome
-from .robots import BANNED, POOL, pick
+from .robots import ALL, BANNED, POOL, pick
 
 LOCK_PORT = 9332                        # held while training runs; the system frees it even after a crash
 
@@ -57,8 +59,8 @@ def count(low, high):
     return parse
 
 
-def rows():
-    log = RUNS / "log.jsonl"
+def rows(name="log.jsonl"):
+    log = RUNS / name
     out = []
     for line in log.read_text(encoding="utf8").splitlines() if log.exists() else []:
         try:
@@ -163,6 +165,8 @@ def cmd_status(a):
                 for name, (n, early, late) in sorted(progress(ups[m]).items(), key=lambda x: -x[1][0]):
                     print(f"{name:10}{kinds.get(name, '?'):8}{n:8}{show(early):>9}{show(late):>7}")
         print()
+    if rs and "stopped" in rs[-1]:
+        print("It ended because", rs[-1]["stopped"] + ".")
     errors = [r for r in rs[-20:] if "error" in r]
     if errors:
         print(f"{len(errors)} errors in the last {len(rs[-20:])} log lines; latest: {errors[-1]['error'][:160]}")
@@ -181,6 +185,39 @@ def cmd_join(a):
         raise SystemExit(f"Name one robot for everyone, or exactly {a.bots}.")
     bots = names * a.bots if len(names) == 1 else names
     asyncio.run(join([a.model] if a.model else ["unified", "solo"], a.code, bots, a.wait, bool(a.model)))
+
+
+def history():
+    """Every robot's every match, oldest first. Updates from before stats were recorded still give scores."""
+    old = []
+    for r in rows():
+        if r.get("kept") or not ("update" in r or "demo_scores" in r):
+            continue
+        shown = r["scores"] if "update" in r else r["demo_scores"]
+        if isinstance(shown, dict):                 # the very first format: {"254#0": score}
+            shown = [[k.split("#")[0], "blue", v] for k, v in shown.items()]
+        model = r.get("model", "solo")
+        for name, side, score, *more in shown:
+            foes = [s for _, al, s, *_ in shown if al != side] if model.startswith("unified") else []
+            old.append({"kind": "training" if "update" in r else "demonstration", "model": model, "robot": name, "alliance": side,
+                        "score": score, "opp": foes[0] if foes else 0, "foes": len(foes), "hz": r["hz"] if "update" in r else None,
+                        "fire_speed": more[0] if more else None, "special": more[1] if len(more) > 1 else None})
+    return old + rows("matches.jsonl")
+
+
+def dashboard_page():
+    data = {"rows": history(), "types": {r["label"]: r["type"] for r in ALL}, "made": time.strftime("%Y-%m-%d %H:%M")}
+    page = (Path(__file__).parent / "dashboard.html").read_text(encoding="utf8")
+    return page.replace("/*DATA*/", json.dumps(data).replace("<", "\\u003c"))
+
+
+def cmd_dashboard(a):
+    RUNS.mkdir(exist_ok=True)
+    out = RUNS / "dashboard.html"
+    out.write_text(dashboard_page(), encoding="utf8")
+    print("Dashboard:", out)
+    if not a.no_open:
+        webbrowser.open(out.as_uri())
 
 
 def kind(r):
@@ -229,6 +266,8 @@ def parser():
     add("stop", cmd_stop, "stop training after the current matches")
     s = add("status", cmd_status, "show training progress")
     s.add_argument("--robots", action="store_true", help="also list every robot")
+    s = add("dashboard", cmd_dashboard, "open charts of every stat, for all robots or one")
+    s.add_argument("--no-open", action="store_true", help="only write runs/dashboard.html")
     s = add("play", cmd_play, "watch the AI play one singleplayer match")
     s.add_argument("--robot", type=robot, help='for example 254 or "2910 V2" (default: random)')
     s.add_argument("--model", choices=("solo_best", "solo", "unified"), help="default: this robot's own model, then solo_best, then solo")

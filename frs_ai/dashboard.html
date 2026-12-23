@@ -1,0 +1,146 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>FRS AI training stats</title>
+<style>
+:root{color-scheme:light;--page:#f9f9f9;--card:#fff;--ink:#191919;--ink2:#666;--grid:#e7e7e7;--axis:#c2c2c2;--ring:rgba(11,11,11,.1);--s1:#257de0;--s2:#f47230;--rest:#c2c2c2;--wash:#f1f1f1}
+@media(prefers-color-scheme:dark){:root{color-scheme:dark;--page:#0b0b0b;--card:#191919;--ink:#efefef;--ink2:#9c9c9c;--grid:#303030;--axis:#474747;--ring:rgba(255,255,255,.1);--s1:#338ced;--s2:#e76624;--rest:#5c5c5c;--wash:#262626}}
+*{box-sizing:border-box}body{margin:0;background:var(--page);color:var(--ink);font:14px/1.45 system-ui,-apple-system,"Segoe UI",sans-serif}
+main{max-width:1280px;margin:0 auto;padding:24px 20px 60px}h1{font-size:22px;margin:0}h2{font-size:16px;margin:32px 0 10px}.sub{color:var(--ink2);margin:2px 0 0}
+.filters{position:sticky;top:0;z-index:3;display:flex;flex-wrap:wrap;gap:12px;padding:12px 0;background:var(--page)}
+label{display:grid;gap:3px;font-size:12px;color:var(--ink2)}select,button{font:inherit;color:var(--ink);background:var(--card);border:1px solid var(--axis);border-radius:6px;padding:6px 8px;min-width:0}
+.tiles{display:grid;grid-template-columns:repeat(4,1fr);gap:12px}.card{background:var(--card);border:1px solid var(--ring);border-radius:10px;padding:14px;min-width:0}
+.tile b{display:block;font-size:26px;font-weight:600;line-height:1.25}.tile span,.note{color:var(--ink2);font-size:12px}
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,290px),1fr));gap:12px}.two{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,420px),1fr));gap:12px}
+h3{font-size:14px;margin:0;font-weight:600}svg{display:block;width:100%;overflow:visible}svg text{fill:var(--ink2);font-size:11px;font-variant-numeric:tabular-nums}
+.legend{display:flex;gap:16px;flex-wrap:wrap;font-size:12px;color:var(--ink2);margin:6px 0}.legend i{display:inline-block;width:12px;height:10px;border-radius:2px;margin-right:6px}.legend i.l{height:2px;vertical-align:middle;width:16px}
+.bars{display:grid;gap:2px;margin-top:10px}.bar{display:grid;grid-template-columns:96px 1fr;gap:8px;align-items:center;border:0;background:none;padding:3px 4px;text-align:left;border-radius:4px;width:100%;cursor:pointer}.bar:hover,.bar:focus-visible{background:var(--wash)}
+.bar .t{display:flex;align-items:center;gap:6px;min-width:0}.bar .f{height:12px;border-radius:0 4px 4px 0;min-width:1px}.bar em{font-style:normal;font-size:12px;font-variant-numeric:tabular-nums;white-space:nowrap}
+.scroll{overflow:auto;max-height:560px}table{border-collapse:collapse;font-size:12px;font-variant-numeric:tabular-nums;white-space:nowrap}th,td{text-align:right;padding:5px 10px;border-bottom:1px solid var(--grid)}th:first-child,td:first-child{text-align:left;position:sticky;left:0;background:var(--card)}thead th{position:sticky;top:0;background:var(--card);z-index:1}thead th:first-child{z-index:2}th button{border:0;background:none;padding:0;font-weight:600;cursor:pointer}
+details{margin-top:8px;font-size:12px}summary{cursor:pointer;color:var(--ink2)}#tip{position:fixed;pointer-events:none;background:var(--card);border:1px solid var(--axis);border-radius:8px;padding:8px 10px;font-size:12px;box-shadow:0 4px 14px rgba(0,0,0,.16);display:none;z-index:9;max-width:260px}#tip div{color:var(--ink2)}#tip strong{color:var(--ink);margin-right:6px}#tip i{display:inline-block;width:12px;height:2px;vertical-align:middle;margin-right:6px}
+@media(max-width:700px){.tiles{grid-template-columns:1fr 1fr}}.empty{color:var(--ink2);padding:26px 0;text-align:center}
+</style></head><body><main>
+<h1>FRS AI training stats</h1><p class="sub" id="made"></p>
+<div class="filters" id="filters"></div>
+<div class="tiles" id="tiles"></div>
+<h2>Points in each period</h2><div class="two" id="periods"></div>
+<h2>Robots compared</h2><div class="card" id="compare"></div>
+<h2>Every stat over time</h2><p class="sub" id="trendnote"></p><div class="legend" id="trendkey"></div><div class="grid" id="trends"></div>
+<h2>All numbers by robot</h2><div class="card"><div class="scroll" id="table"></div></div>
+</main><div id="tip" role="status"></div>
+<script id="data" type="application/json">/*DATA*/</script>
+<script>
+const {rows: ROWS, types: TYPES, made: MADE} = JSON.parse(document.getElementById('data').textContent);
+const PERIODS = [['auto','Auto'],['transition','Transition'],['shift1','Shift 1'],['shift2','Shift 2'],['shift3','Shift 3'],['shift4','Shift 4'],['endgame','Endgame']];
+const DOING = [['shooting','Shooting'],['aiming','Aiming'],['intaking','Intaking'],['passing','Passing or outtaking'],['climbing','Climbing'],['idle','Idle'],['disabled','Disabled']];
+const n0 = x => x.toLocaleString(undefined,{maximumFractionDigits:0}), n1 = x => x.toLocaleString(undefined,{maximumFractionDigits:Math.abs(x)<10?2:Math.abs(x)<100?1:0}), pc = x => (100*x).toFixed(x&&Math.abs(x)<.0995?1:0)+'%';
+// Each stat: how to read one match, or [part, whole] to pool a ratio over matches. null = not recorded.
+const M = [
+ {k:'score',n:'Score',f:n1,v:r=>r.score}, {k:'opp',n:'Opponent score',f:n1,v:r=>r.foes?r.opp:null},
+ {k:'win',n:'Win rate',f:pc,v:r=>r.foes?(r.score>r.opp?1:r.score===r.opp?.5:0):null},
+ {k:'accuracy',n:'Accuracy',f:pc,v:r=>r.shots?[r.made,r.shots]:null},
+ {k:'scored',n:'Balls scored',f:n1,v:r=>r.scored}, {k:'shots',n:'Shots taken',f:n1,v:r=>r.shots},
+ {k:'fouls',n:'Fouls',f:n1,v:r=>r.fouls}, {k:'foul_points',n:'Foul points given away',f:n1,v:r=>r.foul_points},
+ {k:'drawn',n:'Fouls by opponents',f:n1,v:r=>r.foes?r.fouls_drawn:null},
+ {k:'collected',n:'Balls collected',f:n1,v:r=>r.collected}, {k:'fed',n:'Balls passed',f:n1,v:r=>r.fed??r.passes},
+ {k:'climb',n:'Climb points',f:n1,v:r=>r.climb}, {k:'inactive',n:'Balls into an inactive hub',f:n1,v:r=>r.inactive},
+ {k:'hopper',n:'How full the hopper is',f:pc,v:r=>r.hopper}, {k:'distance',n:'Distance driven (m)',f:n1,v:r=>r.distance},
+ {k:'fire_speed',n:'Speed while shooting (m/s)',f:n1,v:r=>r.fire_speed}, {k:'special',n:'Robot special presses',f:n1,v:r=>r.special},
+ {k:'hz',n:'Decisions a second',f:n1,v:r=>r.hz},
+ ...PERIODS.map(([p,n])=>({k:'p_'+p,n:n+' points',f:n1,v:r=>r.phases?.[p]})),
+ ...PERIODS.map(([p,n])=>({k:'o_'+p,n:n+' points by opponents',f:n1,v:r=>r.foes?r.opp_phases?.[p]:null})),
+ ...DOING.map(([p,n])=>({k:'d_'+p,n:'Time: '+n.toLowerCase(),f:pc,v:r=>r.doing?.[p]})),
+];
+function avg(rows,m){let a=0,b=0;for(const r of rows){const x=m.v(r);if(x==null)continue;if(Array.isArray(x)){a+=x[0];b+=x[1]}else{a+=x;b++}}return b?a/b:null}
+const show=(m,x)=>x==null?'–':m.f(x), $=id=>document.getElementById(id);
+function el(tag,at={},...kids){const svg=['svg','path','line','rect','circle','text','g'].includes(tag),e=svg?document.createElementNS('http://www.w3.org/2000/svg',tag):document.createElement(tag);
+ for(const k in at)k.startsWith('on')?e.addEventListener(k.slice(2),at[k]):at[k]!=null&&e.setAttribute(k,at[k]);e.append(...kids.filter(x=>x!=null));return e}
+const tip=$('tip');
+function tell(ev,title,lines){tip.replaceChildren(el('div',{},title),...lines.map(([c,v,n])=>el('div',{},c?el('i',{style:'background:'+c}):null,el('strong',{},v),n)));tip.style.display='block';
+ const b=ev.clientX!=null&&ev.type!=='focus'?{x:ev.clientX,y:ev.clientY}:(q=>({x:q.right,y:q.top}))(ev.target.getBoundingClientRect()),w=tip.offsetWidth,h=tip.offsetHeight;
+ tip.style.left=Math.max(4,Math.min(innerWidth-w-8,b.x+14))+'px';tip.style.top=Math.max(4,Math.min(innerHeight-h-8,b.y+14))+'px'}
+const hush=()=>tip.style.display='none';
+function step(max){const p=10**Math.floor(Math.log10(max/3||1)),s=max/3/p;return (s>5?10:s>2?5:s>1?2:1)*p}
+function table(head,body){return el('details',{},el('summary',{},'Show as table'),el('div',{class:'scroll'},el('table',{},el('thead',{},el('tr',{},...head.map(h=>el('th',{},h)))),el('tbody',{},...body.map(r=>el('tr',{},...r.map(c=>el('td',{},c))))))))}
+
+// ---- filters
+const F={robot:'all',model:'all',kind:'training',range:'all'},saved=(()=>{try{return JSON.parse(localStorage.frsai||'{}')}catch{return{}}})();
+const uniq=f=>[...new Set(ROWS.map(f).filter(Boolean))].sort((a,b)=>a.localeCompare(b,undefined,{numeric:true}));
+const CHOICES={
+ range:['Matches',[['all','All'],...[50,200,1000].filter(n=>n<ROWS.length).map(n=>[String(n),'Latest '+n])]],
+ robot:['Robot',[['all','All robots'],['type:turret','All turrets'],['type:dumper','All dumpers'],...uniq(r=>r.robot).map(r=>[r,r])]],
+ model:['Model',[['all','All models'],...uniq(r=>r.model).map(r=>[r,r])]],
+ kind:['From',[['training','Training'],['demonstration','Demonstrations (hand-written driver)'],['play','Play and join'],['all','Everything']]]};
+for(const k in CHOICES)if(CHOICES[k][1].some(c=>c[0]===saved[k]))F[k]=saved[k];
+if(!saved.kind&&!ROWS.some(r=>r.kind==='training'))F.kind='all';
+const picks={};
+for(const k in CHOICES){picks[k]=el('select',{onchange:e=>set(k,e.target.value)},...CHOICES[k][1].map(([v,t])=>el('option',{value:v},t)));$('filters').append(el('label',{},CHOICES[k][0],picks[k]))}
+function set(k,v){F[k]=v;try{localStorage.frsai=JSON.stringify(F)}catch{}draw()}
+const isRobot=r=>F.robot==='all'||(F.robot.startsWith('type:')?TYPES[r.robot]===F.robot.slice(5):r.robot===F.robot);
+const who=()=>CHOICES.robot[1].find(c=>c[0]===F.robot)[1];
+let metric='score',order=['matches',-1];
+
+function draw(){
+ for(const k in picks)picks[k].value=F[k];
+ let all=ROWS.filter(r=>(F.kind==='all'||r.kind===F.kind)&&(F.model==='all'||r.model===F.model));
+ if(F.range!=='all')all=all.slice(-F.range);
+ const mine=all.filter(isRobot);
+ tiles(mine);periods(mine);compare(all);trends(all,mine);big(all);
+}
+function tiles(rows){
+ const T=[['Robot matches',n0(rows.length),who()],...['score','accuracy','scored','fouls','foul_points','win'].map(k=>{const m=M.find(m=>m.k===k),n=rows.filter(r=>m.v(r)!=null).length;
+  return [{score:'Average score',scored:'Balls scored a match',fouls:'Fouls a match',foul_points:'Foul points a match'}[k]||m.n,show(m,avg(rows,m)),n?`from ${n0(n)} matches`:'not recorded yet']})];
+ const total=rows.reduce((a,r)=>a+(r.scored||0),0);T.splice(4,0,['Balls scored in total',n0(total),'all matches shown']);
+ $('tiles').replaceChildren(...T.map(([l,v,s])=>el('div',{class:'card tile'},el('span',{},l),el('b',{},v),el('span',{},s))))}
+function columns(title,names,series,fmt){
+ const max=Math.max(...series.flatMap(s=>s.v.map(x=>x||0)));
+ const card=el('div',{class:'card'},el('h3',{},title));if(!(max>0)){card.append(el('div',{class:'empty'},'Nothing recorded for this selection'));return card}
+ if(series.length>1)card.append(el('div',{class:'legend'},...series.map(s=>el('span',{},el('i',{style:'background:'+s.c}),s.n))));
+ const small=innerWidth<600,W=small?320:560,H=210,L=34,B=22,st=step(max),top=Math.ceil(max/st)*st,y=v=>H-B-(H-B-10)*v/top,bw=(W-L)/names.length,w=Math.min(24,bw/series.length*.7),svg=el('svg',{viewBox:`0 0 ${W} ${H}`,role:'img','aria-label':title});
+ for(let t=0;t<=top+1e-9;t+=st)svg.append(el('line',{x1:L,x2:W,y1:y(t),y2:y(t),stroke:t?'var(--grid)':'var(--axis)'}),el('text',{x:L-6,y:y(t)+4,'text-anchor':'end'},fmt(t)));
+ names.forEach((n,i)=>{const cx=L+bw*(i+.5),g=el('g',{tabindex:0});
+  series.forEach((s,j)=>{const v=s.v[i]||0,x=cx-(w*series.length+2*(series.length-1))/2+j*(w+2),h=y(0)-y(v),r=Math.min(4,h,w/2);if(h>0)g.append(el('path',{d:`M${x},${y(0)}v${-(h-r)}q0,${-r} ${r},${-r}h${w-2*r}q${r},0 ${r},${r}v${h-r}z`,fill:s.c}));
+   if(series.length===1&&v)g.append(el('text',{x:cx,y:y(v)-5,'text-anchor':'middle'},fmt(v)))});
+  g.append(el('rect',{x:cx-bw/2,y:0,width:bw,height:H-B,fill:'transparent'}));const say=e=>tell(e,n,series.map(s=>[s.c,s.v[i]==null?'–':fmt(s.v[i]),s.n]));
+  g.addEventListener('pointermove',say);g.addEventListener('focus',say);g.addEventListener('pointerleave',hush);g.addEventListener('blur',hush);
+  svg.append(g,el('text',{x:cx,y:H-6,'text-anchor':'middle',style:small?'font-size:9px':null},small?n.replace('Transition','Trans.'):n))});
+ card.append(svg,table(['',...series.map(s=>s.n)],names.map((n,i)=>[n,...series.map(s=>s.v[i]==null?'–':fmt(s.v[i]))])));return card}
+function periods(rows){
+ const at=(p,k)=>avg(rows,M.find(m=>m.k===k+p)),own=PERIODS.map(([p])=>at(p,'p_')),foe=PERIODS.map(([p])=>at(p,'o_')),names=PERIODS.map(p=>p[1]);
+ const S=[{n:'Own alliance',c:'var(--s1)',v:own}];if(foe.some(x=>x!=null))S.push({n:'Opponents (room matches)',c:'var(--s2)',v:foe});
+ $('periods').replaceChildren(columns('Average points a match',names,S,n1),columns('Share of the match spent',DOING.map(d=>d[1].replace('Passing or outtaking','Passing')),[{n:'Share of time',c:'var(--s1)',v:DOING.map(([d])=>avg(rows,M.find(m=>m.k==='d_'+d)))}],pc))}
+function byRobot(rows){const o={};for(const r of rows)(o[r.robot]??=[]).push(r);return o}
+function compare(all){
+ const m=M.find(m=>m.k===metric),R=Object.entries(byRobot(all)).map(([r,x])=>[r,avg(x,m),x.length]).filter(x=>x[1]!=null).sort((a,b)=>b[1]-a[1]),max=Math.max(...R.map(x=>x[1]),1e-9);
+ const sel=el('select',{'aria-label':'Stat to compare',onchange:e=>{metric=e.target.value;compare(all)}},...M.map(x=>el('option',{value:x.k},x.n)));sel.value=metric;
+ $('compare').replaceChildren(el('div',{style:'display:flex;gap:10px;align-items:center;flex-wrap:wrap'},el('h3',{},'Average'),sel,el('span',{class:'note'},'Click a robot to show only that robot; click it again for all.')),
+  R.length?el('div',{class:'bars'},...R.map(([r,v,n])=>{const say=e=>tell(e,r,[['',show(m,v),m.n],['',n0(n),'matches'],['',TYPES[r]||'?','type']]);
+   return el('button',{class:'bar',onclick:()=>{hush();set('robot',F.robot===r?'all':r)},onpointermove:say,onfocus:say,onpointerleave:hush,onblur:hush,'aria-pressed':F.robot===r},el('span',{},r),
+    el('span',{class:'t'},el('span',{class:'f',style:`width:${Math.max(0,82*v/max)}%;background:${isRobot({robot:r})?'var(--s1)':'var(--rest)'}`}),el('em',{},show(m,v))))})):el('div',{class:'empty'},'Nothing recorded for this selection'))}
+function trends(all,mine){
+ const one=F.robot!=='all',k=Math.max(1,Math.min(24,Math.floor(all.length/4))),cut=i=>Math.round(i*all.length/k),bins=[...Array(k)].map((_,i)=>all.slice(cut(i),cut(i+1)));
+ $('trendnote').textContent=all.length?`Oldest matches on the left, newest on the right. Each point averages about ${n0(all.length/k)} robot matches.`:'';
+ $('trendkey').replaceChildren(...(one?[['var(--s1)',who()],['var(--rest)','All robots']].map(([c,n])=>el('span',{},el('i',{class:'l',style:'background:'+c}),n)):[]));
+ $('trends').replaceChildren(...M.map(m=>{
+  const A=bins.map(b=>avg(b,m)),B=one?bins.map(b=>avg(b.filter(isRobot),m)):null,S=one?[['var(--rest)','All robots',A],['var(--s1)',who(),B]]:[['var(--s1)','All robots',A]];
+  const now=avg(mine,m),card=el('div',{class:'card'},el('h3',{},m.n),el('span',{class:'note'},now==null?'Nothing recorded for this selection':`${show(m,now)} on average`));
+  const max=Math.max(...S.flatMap(s=>s[2].map(x=>x??0)));if(now==null)return card;if(!(max>0)){card.append(el('div',{class:'empty'},'0 in every match'));return card}
+  const W=300,H=120,L=38,Bt=18,st=step(max),top=Math.ceil(max/st-1e-9)*st,x=i=>k===1?(L+W)/2:L+6+(W-L-12)*i/(k-1),y=v=>H-Bt-(H-Bt-8)*v/top,svg=el('svg',{viewBox:`0 0 ${W} ${H}`,tabindex:0,role:'img','aria-label':m.n+' over time'});
+  for(let t=0;t<=top+1e-9;t+=st)svg.append(el('line',{x1:L,x2:W,y1:y(t),y2:y(t),stroke:t?'var(--grid)':'var(--axis)'}),el('text',{x:L-5,y:y(t)+4,'text-anchor':'end'},m.f(t)));
+  svg.append(el('text',{x:L,y:H-3},'match 1'),el('text',{x:W,y:H-3,'text-anchor':'end'},n0(all.length)));
+  for(const [c,,V] of S){let d='',pen=false;V.forEach((v,i)=>{if(v==null)return;d+=(pen?'L':'M')+x(i)+','+y(v);pen=true});svg.append(el('path',{d,fill:'none',stroke:c,'stroke-width':2,'stroke-linejoin':'round','stroke-linecap':'round'}));
+   const e=V.findLastIndex(v=>v!=null);if(e>=0)svg.append(el('circle',{cx:x(e),cy:y(V[e]),r:4,fill:c,stroke:'var(--card)','stroke-width':2}))}
+  const hair=el('line',{y1:4,y2:H-Bt,stroke:'var(--axis)',visibility:'hidden'});svg.append(hair);let at=k-1;
+  const say=(e,i)=>{at=i;hair.setAttribute('x1',x(i));hair.setAttribute('x2',x(i));hair.setAttribute('visibility','visible');tell(e,`Matches ${n0(cut(i)+1)} to ${n0(cut(i+1))}`,[...S].reverse().map(([c,n,V])=>[c,show(m,V[i]),n]))};
+  svg.addEventListener('pointermove',e=>{const b=svg.getBoundingClientRect(),px=(e.clientX-b.left)*W/b.width;say(e,Math.max(0,Math.min(k-1,Math.round(k===1?0:(px-L-6)/(W-L-12)*(k-1)))))});
+  svg.addEventListener('focus',e=>say(e,at));svg.addEventListener('keydown',e=>{const s={ArrowLeft:-1,ArrowRight:1}[e.key];if(s){e.preventDefault();say({type:'focus',target:svg},Math.max(0,Math.min(k-1,at+s)))}});
+  const off=()=>{hair.setAttribute('visibility','hidden');hush()};svg.addEventListener('pointerleave',off);svg.addEventListener('blur',off);
+  card.append(svg,table(['Matches',...S.map(s=>s[1])],bins.map((_,i)=>[`${cut(i)+1}–${cut(i+1)}`,...S.map(s=>show(m,s[2][i]))])));return card}))}
+function big(all){
+ const G=byRobot(all),R=Object.entries(G).map(([r,x])=>({r,matches:x.length,...Object.fromEntries(M.map(m=>[m.k,avg(x,m)]))})),[key,dir]=order;
+ R.sort((a,b)=>key==='r'?dir*a.r.localeCompare(b.r,undefined,{numeric:true}):(a[key]==null)-(b[key]==null)||dir*(a[key]-b[key]));
+ const sort=(k,n)=>el('th',{'aria-sort':key===k?(dir>0?'ascending':'descending'):null},el('button',{onclick:()=>{order=[k,key===k?-dir:k==='r'?1:-1];big(all)}},n+(key===k?(dir>0?' ↑':' ↓'):'')));
+ $('table').replaceChildren(R.length?el('table',{},el('thead',{},el('tr',{},sort('r','Robot'),el('th',{},'Type'),sort('matches','Matches'),...M.map(m=>sort(m.k,m.n)))),
+  el('tbody',{},...[{r:'All robots',matches:all.length,...Object.fromEntries(M.map(m=>[m.k,avg(all,m)]))},...R].map(q=>el('tr',{},el('td',{},q.r),el('td',{},TYPES[q.r]||''),el('td',{},n0(q.matches)),...M.map(m=>el('td',{},show(m,q[m.k]))))))):el('div',{class:'empty'},'No matches yet'))}
+$('made').textContent=`${n0(ROWS.length)} robot matches recorded, page made ${MADE}. Run frs-ai dashboard again to refresh.`;
+draw();
+</script></body></html>

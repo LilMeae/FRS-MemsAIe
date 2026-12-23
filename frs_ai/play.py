@@ -7,6 +7,7 @@ from playwright.async_api import async_playwright
 from .browser import Window
 from .model import Policy, upgrade_net
 from .paths import RUNS
+from .stats import record
 from .train import play, special_name
 
 FIRST_WINDOW = 10                       # well clear of the training windows, so both can run at once
@@ -25,6 +26,11 @@ def load(names, robot, exact=False):
     return net.eval(), path.name
 
 
+def keep(i, model, room):
+    record(RUNS / "matches.jsonl", {"kind": "play", "model": model.removesuffix(".pt"), "room": room,
+                                    **{k: i.get(k) for k in ("robot", "alliance", "score", "fire_speed", "special", "hz")}, **i.get("stats", {})})
+
+
 async def solo(names, robot, seconds, exact=False):
     torch.set_num_threads(1)
     net, name = load(names, robot, exact)
@@ -32,6 +38,7 @@ async def solo(names, robot, seconds, exact=False):
         w = await Window(pw, FIRST_WINDOW).connect()
         print(f"{name} is playing {robot['label']} in singleplayer", flush=True)
         _, info = await play(w, net, robot, seconds, greedy=True)
+    keep(info, name, False)
     print(f"{robot['label']} scored {info['score']:.0f} ({info['hz']} decisions a second)")
 
 
@@ -49,4 +56,5 @@ async def join(names, code, robots, wait, exact=False):
             await w.wait_match(wait)
             return (await play(w, net, r, greedy=True, mode="private_room"))[1]
         for i in await asyncio.gather(*(one(w, r, m[0]) for w, r, m in zip(wins, robots, models))):
+            keep(i, name, True)
             print(f"{i['robot']} ({i['alliance']}): {i['score']:.0f} for, {i['opp']:.0f} against")

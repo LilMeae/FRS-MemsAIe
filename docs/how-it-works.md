@@ -14,8 +14,14 @@ train.py             a round of matches -> rewards -> PPO update -> next round
 
 The network always sees the field as the blue alliance; red robots get a view rotated by 180 degrees.
 
-- **Itself (42 numbers):** position, heading, speed, fuel held, direction to the hub, which hubs are active, score difference, clock and match phase; its robot's stats and type (turret or dumper, shooting direction, height, lanes, feeding range, climb level); whether its special is on
-- **Every other robot (11 numbers each):** position and speed relative to itself, heading, how full it is, teammate or opponent
+- **Itself (53 numbers):** position, heading, speed, fuel held, direction to the hub, which hubs are active, score difference, clock and match phase; its robot's stats and type (turret or dumper, shooting direction, height, lanes, feeding range, climb level); whether its special is on; what it is doing, its shooter, and how much it has scored and passed
+- **Every other robot (46 numbers each), teammate or opponent:**
+  - *Place:* position on the field, and relative to itself both as seen on the field and in front of or beside it; heading; distance; whether they are touching
+  - *Motion:* speed, relative velocity, and how fast it is closing in
+  - *Load:* fuel held, how full it is, whether it is full
+  - *Action:* shooting, aiming, passing or outtaking, intaking, climbing, idle or disabled; whether its shooter is firing now; flywheel speed
+  - *Scoring:* balls scored and passed so far, whether it is in its own scoring zone, distance to its hub, whether its hub is active
+  - *Type:* the same stats and type it knows about itself
 - **Fuel on the floor:** two 32x16 maps, one of the whole field and one close-up in front of and around the robot
 
 Other robots go through an attention layer, so one model handles any number of them.
@@ -54,6 +60,8 @@ One round takes about 3 minutes, because matches run in real time. Expect improv
 | `solo-254.pt`, `unified-254.pt` | Specialists for one robot, if you trained any |
 | `solo_best.pt` | Solo model with the best running average, kept from the 6th update on |
 | `demos.pt`, `room_demos.pt` | Recorded solo and room demonstrations |
+| `matches.jsonl` | Detailed stats, one line per robot per match, for `frs-ai dashboard` |
+| `dashboard.html` | The last dashboard made |
 | `log.jsonl` | One line per update or error |
 
 In an update line, each entry in `scores` is robot, alliance, score, average speed while shooting (m/s) and number of special presses. `hz` is the slowest window's decisions per second.
