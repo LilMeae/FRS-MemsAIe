@@ -1,0 +1,107 @@
+"""Translate the real game's state/controls to and from the policy. Makes no connection itself.
+
+view:   the live match object (phase, clock, robots[], fuel{pos,where,count}, hubs, score)
+result: the game's own input record {x, y, turn, intake, score, outtake, climb, ...}
+"""
+from __future__ import annotations
+
+import math
+
+import torch
+
+from . import field as S
+from .model import build_obs
+from .robots import features
+
+ALLOWED_MODES = {"singleplayer", "private_room", "multiplayer", "leaderboard"}
+
+
+class RankedRefused(PermissionError):
+    pass
+
+
+def check_mode(mode: str):
+    """The developers' condition: anything but ranked. Unknown modes are refused too."""
+    if mode not in ALLOWED_MODES:
+        raise RankedRefused(f"mode {mode!r} is not permitted")
+
+
+def yaw_of(q):
+    x, y, z, w = q
+    return math.atan2(2 * (w * y + x * z), 1 - 2 * (y * y + z * z))
+
+
+def heading(q):
+    """Direction the intake faces. Every robot in the game has its intake on the -x end."""
+    return yaw_of(q) + math.pi
+
+
+class Special:
+    """Is our "robot special" (X key) on? The game toggles it each time the button goes down."""
+
+    def __init__(self):
+        self.on, self.held, self.rest = False, False, None
+
+    def press(self, down):
+        if down and not self.held:
+            self.on = not self.on
+        self.held = down
+
+    def read(self, me):
+        """1323's blocker can also fold by itself (lowering the intake does it), so look at the part."""
+        b = me.get("blocker")
+        if b:
+            self.rest = self.rest or b
+            self.on = max(abs(p - q) for p, q in zip(b, self.rest)) > 0.3
+        return self.on
+
+
+def view_to_obs(view, local_id, robot, special=False, device="cpu"):
+    robots = {"blue": [], "red": []}
+    for r in view["robots"]:
+        robots[r["alliance"]].append(r)
+    d = torch.device(device)
+    z = lambda *s: torch.zeros(*s, device=d)
+    pos, vel, yaw, hop = z(1, 6, 2), z(1, 6, 2), z(1, 6), z(1, 6)
+    cap, active, me = torch.full((1, 6), 47.0, device=d), torch.zeros(1, 6, dtype=torch.bool, device=d), None
+    for base, al in ((0, "blue"), (3, "red")):
+        rs = sorted(robots[al], key=lambda r: r["id"] != local_id)[:3]  # never drop ourselves
+        for i, r in enumerate(rs, base):
+            pos[0, i] = torch.tensor([r["pos"][0], r["pos"][2]])
+            vel[0, i] = torch.tensor([r["vel"][0], r["vel"][2]])
+            yaw[0, i] = heading(r["quat"])
+            hop[0, i], cap[0, i] = r.get("hopperFuel") or 0, r.get("hopperCapacity") or 47
+            active[0, i] = True
+            if r["id"] == local_id:
+                me = i
+    if me is None:
+        raise ValueError("our robot is not in this match (spectating?)")
+    side = torch.tensor([-1.0] * 3 + [1.0] * 3, device=d)
+    team = torch.tensor([0] * 3 + [1] * 3, device=d)
+    phase = torch.tensor([S.PHASE_ID.get(view["phase"], S.PHASE_ID["gap"])], device=d)
+    fu = view["fuel"]
+    p = torch.tensor(fu["pos"], dtype=torch.float32, device=d).view(-1, 3)
+    where = torch.tensor(fu["where"], device=d) if fu.get("where") is not None else torch.zeros(len(p), device=d)
+    floor = (p[:, 1] < 0.2) & (where <= 1) & (p[:, 0].abs() < S.HALF_X + 0.05) & (p[:, 2].abs() < S.HALF_Z + 0.05)
+    score = torch.tensor([[float((view["score"].get(a) or {}).get("total") or 0) for a in ("blue", "red")]], device=d)
+    hubs = torch.tensor([[bool(view["hubs"][a]["active"]) for a in ("blue", "red")]], device=d)
+    which = (torch.tensor([0], device=d), torch.tensor([me], device=d))
+    return build_obs(pos, vel, yaw, hop, cap, active, side, team, score, hubs, phase,
+                     torch.tensor([float(view["clock"])], device=d), p[None][..., [0, 2]], floor[None],
+                     z(1, 6), torch.full((1, 6), robot["speed"], device=d), which,
+                     torch.tensor(features(robot) + [float(special)], device=d))
+
+
+def action_to_input(a):
+    a = [float(v) for v in a]
+    c = lambda v: max(-1.0, min(1.0, v))
+    on = lambda i: a[i] > 0.5
+    return {"x": c(a[1]), "y": c(a[0]), "turn": -c(a[2]), "intake": on(3), "score": on(4), "outtake": on(5),
+            "climb": on(6), "block": on(7), "stow": False, "hood": False, "fieldRelative": True}
+
+
+@torch.no_grad()
+def decide(net, view, local_id, robot, mode, special=False, device="cpu"):
+    check_mode(mode)
+    a, _, _ = net.act(*view_to_obs(view, local_id, robot, special, device), greedy=True)
+    return action_to_input(a[0].tolist())

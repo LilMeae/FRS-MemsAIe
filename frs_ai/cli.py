@@ -1,0 +1,194 @@
+"""The `frs-ai` command. Every command is described by `frs-ai --help`."""
+from __future__ import annotations
+
+import argparse
+import asyncio
+import json
+import re
+import socket
+import sys
+import time
+
+from .paths import ROOT, RUNS, chrome
+from .robots import BANNED, POOL, pick
+
+LOCK_PORT = 9332                        # held while training runs; the system frees it even after a crash
+
+
+def take_lock(port=LOCK_PORT):
+    s = socket.socket()
+    if hasattr(socket, "SO_EXCLUSIVEADDRUSE"):
+        s.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+    try:
+        s.bind(("127.0.0.1", port))
+        s.listen(1)
+        return s
+    except OSError:
+        s.close()
+        return None
+
+
+def is_training(port=LOCK_PORT):
+    s = take_lock(port)
+    if s:
+        s.close()
+    return s is None
+
+
+def robot(label):
+    for r in POOL:
+        if r["label"].lower() == label.strip().lower():
+            return r
+    raise argparse.ArgumentTypeError(f"no robot {label!r}; `frs-ai robots` lists them")
+
+
+def room_code(text):
+    if not re.fullmatch(r"[A-Za-z0-9]{4}", text):
+        raise argparse.ArgumentTypeError("room codes are 4 letters or digits")
+    return text.upper()
+
+
+def count(low, high):
+    def parse(text):
+        n = int(text)
+        if not low <= n <= high:
+            raise argparse.ArgumentTypeError(f"must be {low} to {high}")
+        return n
+    return parse
+
+
+def rows():
+    log = RUNS / "log.jsonl"
+    out = []
+    for line in log.read_text(encoding="utf8").splitlines() if log.exists() else []:
+        try:
+            out.append(json.loads(line))
+        except ValueError:
+            pass                        # a line still being written
+    return out
+
+
+def summary(rs, last=10):
+    """One line per model: how much it has trained and how its scores are moving."""
+    out = []
+    for m in ("solo", "unified"):
+        ups = [r for r in rs if r.get("model") == m and "update" in r]
+        if not ups:
+            out.append(f"{m:8} no updates yet")
+            continue
+        mean = lambda xs: sum(r["mean"] for r in xs) / len(xs)
+        line = f"{m:8} update {ups[-1]['update']}, {ups[-1]['matches']} matches, last {len(ups[-last:])} updates average {mean(ups[-last:]):.0f}"
+        if len(ups) >= 2 * last:
+            line += f" (the {last} before: {mean(ups[-2 * last:-last]):.0f})"
+        out.append(line)
+    return out
+
+
+def cmd_train(a):
+    lock = take_lock()
+    if not lock:
+        raise SystemExit("Training is already running. `frs-ai status` shows it, `frs-ai stop` ends it.")
+    from .train import main as train
+    (RUNS / "STOP").unlink(missing_ok=True)
+    print("Training. Stop it from another terminal with `frs-ai stop`.", flush=True)
+    try:
+        asyncio.run(train(a))
+    finally:
+        lock.close()
+
+
+def cmd_stop(a):
+    if not is_training():
+        print("Training is not running.")
+        return
+    RUNS.mkdir(exist_ok=True)
+    (RUNS / "STOP").touch()
+    print("Training will finish its current matches (up to 3 minutes), save, and exit.")
+
+
+def cmd_status(a):
+    log = RUNS / "log.jsonl"
+    state = "running" if is_training() else "not running"
+    if log.exists():
+        state += f", last result {(time.time() - log.stat().st_mtime) / 60:.0f} min ago"
+    print("Training:", state)
+    rs = rows()
+    print(*summary(rs), sep="\n")
+    errors = [r for r in rs[-20:] if "error" in r]
+    if errors:
+        print(f"{len(errors)} errors in the last {len(rs[-20:])} log lines; latest: {errors[-1]['error'][:160]}")
+
+
+def cmd_play(a):
+    from .play import solo
+    asyncio.run(solo([a.model] if a.model else ["solo_best", "solo"], a.robot or pick(), a.seconds))
+
+
+def cmd_join(a):
+    from .play import join
+    # Bots brought together are mirrors, like in training, unless you name each robot.
+    names = a.robot or [pick()]
+    if len(names) not in (1, a.bots):
+        raise SystemExit(f"Name one robot for everyone, or exactly {a.bots}.")
+    bots = names * a.bots if len(names) == 1 else names
+    asyncio.run(join([a.model] if a.model else ["unified", "solo"], a.code, bots, a.wait))
+
+
+def cmd_robots(a):
+    print(f"{'robot':10}{'speed':>7}{'fire/s':>8}{'capacity':>10}{'on the move':>13}  turret")
+    for r in POOL:
+        print(f"{r['label']:10}{r['speed']:7.1f}{r['fire']:8.0f}{r['capacity']:10.0f}{r['shoot_on_move']:13.0%}  {'yes' if r['turret'] else 'no'}")
+    print("Never used:", ", ".join(sorted(BANNED)))
+
+
+def cmd_check(a):
+    import torch
+    exe, gpu = chrome(), torch.cuda.is_available()
+    print("Python  ", sys.version.split()[0])
+    print("PyTorch ", torch.__version__)
+    print("GPU     ", torch.cuda.get_device_name() if gpu else "none (training works, updates are slower)")
+    print("Chrome  ", exe or "NOT FOUND: install Google Chrome, or set FRS_CHROME to its path")
+    print("Models  ", ", ".join(sorted(p.name for p in RUNS.glob("*.pt") if not p.name.endswith("demos.pt"))) or "none yet; `frs-ai train` makes them")
+    print("Folder  ", ROOT)
+    if not exe:
+        raise SystemExit(1)
+
+
+def parser():
+    p = argparse.ArgumentParser(prog="frs-ai", description="Train and run AI drivers on frsim.com (never ranked).")
+    sub = p.add_subparsers(required=True, metavar="command")
+
+    def add(name, fn, text):
+        s = sub.add_parser(name, help=text, description=text)
+        s.set_defaults(fn=fn)
+        return s
+    add("check", cmd_check, "check that this computer is ready")
+    s = add("train", cmd_train, "train until stopped, resuming saved models")
+    s.add_argument("--mode", choices=("both", "solo", "unified"), default="both", help="which model to train (default: both, in turn)")
+    s.add_argument("--windows", type=count(2, 6), default=4, help="Chrome windows, 2-6 (default 4; 6 allows 3v3)")
+    s.add_argument("--demos", type=count(1, 50), help="rounds of new demonstrations first; restarts both models from them (default: 3 for a new model with no recordings)")
+    s.add_argument("--imitate", action="store_true", help="restart both models from the saved demonstrations")
+    s.add_argument("--rounds", type=int, default=-1, help="stop after this many rounds (default: never)")
+    s.add_argument("--seconds", type=float, default=175, help="longest match, in seconds")
+    add("stop", cmd_stop, "stop training after the current matches")
+    add("status", cmd_status, "show training progress")
+    s = add("play", cmd_play, "watch the AI play one singleplayer match")
+    s.add_argument("--robot", type=robot, help='for example 254 or "2910 V2" (default: random)')
+    s.add_argument("--model", choices=("solo_best", "solo", "unified"), help="default: solo_best, or solo until that exists")
+    s.add_argument("--seconds", type=float, default=175, help="longest match, in seconds")
+    s = add("join", cmd_join, "bring AI bots into your private room")
+    s.add_argument("code", type=room_code, help="the room's 4-character code")
+    s.add_argument("--bots", type=count(1, 5), default=1, help="how many bots, 1-5 (default 1)")
+    s.add_argument("--robot", type=robot, nargs="+", help="one robot for every bot, or one per bot (default: one random robot)")
+    s.add_argument("--model", choices=("unified", "solo_best", "solo"), help="default: unified")
+    s.add_argument("--wait", type=float, default=900, help="seconds to wait for you to start (default 900)")
+    add("robots", cmd_robots, "list the robots and their stats")
+    return p
+
+
+def main(argv=None):
+    a = parser().parse_args(argv)
+    try:
+        a.fn(a)
+    except KeyboardInterrupt:
+        print("Stopped.")

@@ -1,0 +1,26 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "frs-ai"
+version = "0.1.0"
+description = "Reinforcement-learning drivers that train on live frsim.com matches"
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = ["torch>=2.6", "numpy", "playwright>=1.50"]
+
+[project.optional-dependencies]
+dev = ["pytest"]
+
+[project.scripts]
+frs-ai = "frs_ai.cli:main"
+
+[tool.setuptools]
+packages = ["frs_ai"]
+
+[tool.setuptools.package-data]
+frs_ai = ["hook.js", "robots.json"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

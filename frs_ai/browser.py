@@ -1,0 +1,202 @@
+"""Dedicated Chrome windows playing on the real site. Unranked only.
+
+Each window has its own profile in state/chrome_<n>; your normal Chrome is never touched.
+If the site shows a block or a human check we stop and say so; nothing here works around it.
+"""
+from __future__ import annotations
+
+import asyncio
+import re
+import subprocess
+import urllib.request
+from pathlib import Path
+
+from .live import check_mode
+from .paths import STATE, chrome
+from .robots import BANNED
+
+URL = "https://rebuilt.frsim.com/"
+HOOK = (Path(__file__).parent / "hook.js").read_text(encoding="utf8")
+FORBIDDEN = re.compile(r"ranked|save replay|sign in|buy|pass", re.I)
+
+STATE_JS = """() => {
+  const g = window.__frsHook && window.__frsHook.findGame();
+  if (!g || !g.view) return null;
+  const v = g.view, f = v.fuel;
+  return {localId: g.localId, phase: v.phase, clock: v.clock, score: v.score, firstInactive: v.firstInactive,
+    hubs: v.hubs && {blue: {active: v.hubs.blue.active}, red: {active: v.hubs.red.active}},
+    robots: (v.robots || []).map(r => ({id: r.id, team: r.team, alliance: r.alliance, local: !!r.local,
+      pos: Array.from(r.pos), quat: Array.from(r.quat), vel: Array.from(r.vel), state: r.state,
+      hopperFuel: r.hopperFuel, hopperCapacity: r.hopperCapacity,
+      blocker: r.local && r.team === 1323 && r.parts ? Array.from(r.parts).slice(91, 98) : null})),
+    fuel: f && {count: f.count, pos: Array.from(f.pos), where: f.where ? Array.from(f.where) : null},
+    input: g.input && {...g.input}};
+}"""
+
+INPUT_JS = """(a) => {
+  window.__bot = a;
+  const g = window.__frsHook && window.__frsHook.findGame();
+  if (!g) return false;
+  if (!g.__botHooked) {
+    let cur = g.input;
+    Object.defineProperty(g, 'input', {configurable: true, enumerable: true, get() { return cur; },
+      set(v) { if (window.__bot && v && typeof v === 'object') Object.assign(v, window.__bot); cur = v; }});
+    g.__botHooked = true;
+  }
+  return true;
+}"""
+
+
+class SiteBlocked(RuntimeError):
+    pass
+
+
+class Window:
+    def __init__(self, pw, index=0, size=(1024, 720)):
+        self.pw, self.index, self.port, self.size = pw, index, 9333 + index, size
+
+    async def connect(self):
+        profile = STATE / f"chrome_{self.index}"
+        profile.mkdir(parents=True, exist_ok=True)
+        if not self._up():
+            exe = chrome()
+            if not exe:
+                raise RuntimeError("Google Chrome was not found; install it or set FRS_CHROME to its path")
+            subprocess.Popen([exe, f"--remote-debugging-port={self.port}", "--remote-debugging-address=127.0.0.1",
+                              f"--user-data-dir={profile}", f"--window-size={self.size[0]},{self.size[1]}",
+                              f"--window-position={40 + 60 * self.index},{40 + 60 * self.index}",
+                              "--no-first-run", "--no-default-browser-check", "--mute-audio",
+                              "--disable-background-timer-throttling", "--disable-renderer-backgrounding",
+                              "--disable-backgrounding-occluded-windows", "about:blank"])
+            for _ in range(60):
+                if self._up():
+                    break
+                await asyncio.sleep(0.25)
+        self.browser = await self.pw.chromium.connect_over_cdp(f"http://127.0.0.1:{self.port}")
+        ctx = self.browser.contexts[0]
+        await ctx.add_init_script(HOOK)
+        self.page = ctx.pages[0] if ctx.pages else await ctx.new_page()
+        return self
+
+    def _up(self):
+        try:
+            urllib.request.urlopen(f"http://127.0.0.1:{self.port}/json/version", timeout=1).read()
+            return True
+        except OSError:
+            return False
+
+    async def open(self):
+        await self.page.goto(URL, wait_until="domcontentloaded", timeout=60000)
+        t = ""
+        for _ in range(80):
+            t = await self.text()
+            if "NO SCRAPING, NO COPYING" in t:
+                raise SiteBlocked("frsim.com served its automated-access block page")
+            if re.search(r"\bSINGLEPLAYER\b", t):
+                return
+            await asyncio.sleep(0.4)
+        raise SiteBlocked("menu never appeared; page says: " + t[:300])
+
+    async def choose(self, robot):
+        """On the robot picker: select a card, check the game agrees, and confirm."""
+        if robot["label"] in BANNED:
+            raise PermissionError(f"{robot['label']} is excluded")
+        card = self.page.locator("button").filter(has=self.page.get_by_text(robot["card"], exact=True)).first
+        await card.wait_for(state="attached", timeout=10000)
+        if await card.get_attribute("aria-pressed") != "true":   # pressing the selected card closes the picker
+            await self._press(card)
+        await self.click("DRIVE " + robot["label"])
+
+    async def start_solo(self, robot):
+        for attempt in range(2):                             # a page occasionally loads blank; reload once
+            try:
+                await self.open()
+                await self.click("SINGLEPLAYER")
+                await self.click("Choose your robot")
+                await self.choose(robot)
+                await self.click("START MATCH")
+                return await self.wait_match(20)
+            except SiteBlocked:
+                raise
+            except Exception:
+                if attempt:
+                    raise
+
+    async def host_room(self, robot):
+        """Create a private room (checked before creating) and return its code."""
+        await self.open()
+        await self.click("MULTIPLAYER")
+        await self.click("Private", role="radio")
+        private = self.page.get_by_role("radio", name=re.compile(r"^\s*Private\s*$", re.I)).first
+        if await private.get_attribute("aria-checked") != "true":
+            raise RuntimeError("room is not set to Private; not creating it")
+        await self.click("CREATE ROOM")
+        for _ in range(40):
+            m = re.search(r"Private room code\s*([A-Z0-9]{4})\b", await self.text())
+            if m:
+                await self.room_robot(robot)
+                return m.group(1)
+            await asyncio.sleep(0.25)
+        raise RuntimeError("no private room code appeared")
+
+    async def room_robot(self, robot):
+        await self._press(self.page.locator("button[title='Change robot']").first)
+        await self.choose(robot)
+
+    async def join_room(self, code, robot):
+        if not re.fullmatch(r"[A-Z0-9]{4}", code):
+            raise ValueError("room codes are 4 letters or digits")
+        await self.open()
+        await self.click("MULTIPLAYER")
+        await self.page.locator("input[placeholder*='code' i]").first.fill(code)
+        await self.click("JOIN")
+        await self.room_robot(robot)
+        await self.click("READY UP", timeout=15000)
+
+    async def start_room(self, players):
+        """Host only: wait until everyone is seated and ready, then start (never FORCE START)."""
+        for _ in range(80):
+            t = await self.text()
+            seats = sum(int(n) for n in re.findall(r"ALLIANCE\s*(\d)/3", t))
+            if seats >= players and "FORCE START" not in t:
+                return await self.click("START MATCH")
+            await asyncio.sleep(0.25)
+        raise RuntimeError(f"room never became ready ({seats}/{players} seated)")
+
+    async def wait_match(self, seconds=30.0):
+        for _ in range(int(seconds * 10)):
+            s = await self.state()
+            if s and s["phase"] == "auto" and s["robots"]:
+                return
+            await asyncio.sleep(0.1)
+        raise RuntimeError("match did not start")
+
+    async def text(self):
+        return await self.page.evaluate("() => document.body ? document.body.innerText : ''")
+
+    async def click(self, label, timeout=10000, role="button"):
+        if FORBIDDEN.search(label):
+            raise PermissionError(f"refusing to click {label!r}")
+        await self._press(self.page.get_by_role(role, name=re.compile(rf"^\s*{re.escape(label)}\s*$", re.I)).first, timeout)
+
+    async def _press(self, button, timeout=10000):
+        """Press the button itself, not a screen position, so small or tiled windows work."""
+        await button.wait_for(state="attached", timeout=timeout)
+        for _ in range(int(timeout / 100)):
+            if await button.is_enabled():
+                return await button.dispatch_event("click")
+            await asyncio.sleep(0.1)
+        raise RuntimeError("button stayed disabled")
+
+    async def state(self):
+        return await self.page.evaluate(STATE_JS)
+
+    async def send(self, inp, mode):
+        check_mode(mode)
+        return await self.page.evaluate(INPUT_JS, inp)
+
+    async def release(self):
+        try:
+            await self.page.evaluate("() => { window.__bot = null; }")
+        except Exception:
+            pass

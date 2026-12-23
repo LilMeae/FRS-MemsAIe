@@ -1,0 +1,60 @@
+# How it works
+
+```
+Chrome window on frsim.com
+   |  hook.js finds the game's live state
+   v
+live.py + model.py   state -> observation -> network -> action    (up to 10 times a second)
+   |  browser.py puts the action into the game's own input
+   v
+train.py             a round of matches -> rewards -> PPO update -> next round
+```
+
+## What it sees
+
+The network always sees the field as the blue alliance; red robots get a view rotated by 180 degrees.
+
+- **Itself (37 numbers):** position, heading, speed, fuel held, direction to the hub, which hubs are active, score difference, clock and match phase; its robot's stats; whether its special is on
+- **Every other robot (11 numbers each):** position and speed relative to itself, heading, how full it is, teammate or opponent
+- **Fuel on the floor:** two 32x16 maps, one of the whole field and one close-up in front of and around the robot
+
+Other robots go through an attention layer, so one model handles any number of them.
+
+## What it does
+
+Three axes (forward, right, turn) from -1 to 1, and five buttons: intake, score, outtake, climb and robot special. The special is a toggle: each new press switches it. What it does, if anything, depends on the robot.
+
+## What it is rewarded for
+
+`reward()` in `frs_ai/train.py`, for each decision, in points:
+
+- **+1** for each point its alliance scores
+- **-0.5** for each point the opponents score, so preventing two points is worth making one
+- **+0.15** for each fuel picked up, taken back when the fuel leaves the robot. This only guides early learning; it cannot be farmed.
+- **Up to -1** for driving while shooting: `(1 - shoot on the move) x speed / top speed`. A robot rated 0% pays in full at top speed, one rated 95% almost nothing, and standing still is always free.
+
+## How it trains
+
+1. **Demonstrations.** A simple hand-written driver (`driver.py`) plays, and each new model learns to copy it, so it starts out able to play. The solo model copies solo matches. The unified model copies those and private-room matches; without the second kind it froze as soon as another robot was on the field.
+2. **PPO.** The network plays, and updates after every round. Solo rounds and private-room rounds alternate. The first two updates of each model train only its score prediction.
+
+Every match uses a random robot, except the banned one. In room matches between bots everyone drives the same robot (a mirror), so results reflect driving and not the robot.
+
+One round takes about 3 minutes, because matches run in real time. Expect improvement over hours and days, not minutes.
+
+## Files it writes (`runs/`)
+
+| File | Contents |
+|---|---|
+| `solo.pt`, `unified.pt` | Latest models, with what is needed to resume |
+| `solo_best.pt` | Solo model with the best running average, kept from the 6th update on |
+| `demos.pt`, `room_demos.pt` | Recorded solo and room demonstrations |
+| `log.jsonl` | One line per update or error |
+
+In an update line, each entry in `scores` is robot, alliance, score, average speed while shooting (m/s) and number of special presses. `hz` is the slowest window's decisions per second.
+
+## Limits
+
+- The unified model learns against copies of itself, so it may not be ready for human tactics.
+- The demonstrations never use the special or climb on purpose, so those are learned by trial.
+- "Best" is only tracked for solo; a room score depends on the opponent.

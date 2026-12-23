@@ -1,0 +1,10 @@
+# Chrome profiles: may hold cookies and sign-ins. Never commit these.
+state/
+# Models, recordings and logs
+runs/
+logs/
+*.pt
+__pycache__/
+.pytest_cache/
+*.egg-info/
+.venv/
