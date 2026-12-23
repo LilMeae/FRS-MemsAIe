@@ -392,6 +392,11 @@ async def main(a):
             await w.connect()
         return True
 
+    def stopping():                                          # `frs-ai stop` leaves this file
+        if (RUNS / "STOP").exists():
+            say({"stopped": "you asked it to stop"})
+            return True
+
     usable = lambda rs: [r for r in rs if r and len(r[0].get("rew", [])) > 100]
 
     async def solo_round(wins, net, driver=lambda: None):
@@ -434,9 +439,11 @@ async def main(a):
         for L, saved, file in ((solo, solo_demos, "demos.pt"), (uni, room_demos, "room_demos.pt")):
             if ("solo" if L is solo else "unified") not in kinds or L.loaded:
                 continue
-            n = a.demos if a.demos is not None else 0 if saved else 3
-            for k in range(n):
-                if not await windows_ready(wins):
+            part = RUNS / (file + ".part")                   # rounds done, while a set of recordings is unfinished
+            done = int(part.read_text()) if part.exists() and a.demos is None else 0
+            n = a.demos if a.demos is not None else 3 if part.exists() or not saved else 0
+            for k in range(done, n):
+                if stopping() or not await windows_ready(wins):
                     return
                 got = await (solo_round(wins, L.actor(), Driver) if L is solo else
                              room_round(wins, L.actor(), sizes[-1 - k % len(sizes)], Driver))
@@ -444,6 +451,10 @@ async def main(a):
                 keep(got, kind="demonstration", model=L.name, room=L is uni)
                 say({"model": L.name, "demo_scores": [[i["robot"], i["alliance"], i["score"]] for _, i in got], "hz": [i["hz"] for _, i in got], "kept": True})
                 save(RUNS / file, saved)
+                part.write_text(str(k + 1))
+            part.unlink(missing_ok=True)
+            if stopping():                                   # the next start copies the recordings
+                return
             demos = []
             for part in ([saved] if L is solo else [solo_demos, saved]):
                 usual = {}                                   # solo and room scores differ, so keep them apart
@@ -461,8 +472,8 @@ async def main(a):
             L.save()
 
         r = 0
-        while not (RUNS / "STOP").exists() and (a.rounds < 0 or r < a.rounds):
-            if not await windows_ready(wins):
+        while a.rounds < 0 or r < a.rounds:
+            if stopping() or not await windows_ready(wins):
                 break
             L = solo if a.mode == "solo" or (a.mode == "both" and r % 2 == 0) else uni
             r += 1

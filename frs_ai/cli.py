@@ -128,11 +128,14 @@ def cmd_train(a):
     if not lock:
         raise SystemExit("Training is already running. `frs-ai status` shows it, `frs-ai stop` ends it.")
     from .train import main as train
+    RUNS.mkdir(exist_ok=True)
     (RUNS / "STOP").unlink(missing_ok=True)
+    (RUNS / "TRAINING").touch()         # tells `stop` that it is this copy of the project that is training
     print("Training. Stop it from another terminal with `frs-ai stop`.", flush=True)
     try:
         asyncio.run(train(a))
     finally:
+        (RUNS / "TRAINING").unlink(missing_ok=True)
         lock.close()
 
 
@@ -142,7 +145,19 @@ def cmd_stop(a):
         return
     RUNS.mkdir(exist_ok=True)
     (RUNS / "STOP").touch()
-    print("Training will finish its current matches (up to 3 minutes), save, and exit.")
+    if not (RUNS / "TRAINING").exists():
+        print(f"Asked, but the training that is running was not started from {ROOT}, or it is an older version.\n"
+              "If it does not end within 5 minutes, use `frs-ai stop` in the folder it was started from, or Ctrl+C in its terminal.")
+        return
+    print("Training will finish its current matches (up to 3 minutes), save, and exit. Waiting for that;\n"
+          "Ctrl+C here only stops the waiting.", flush=True)
+    try:
+        while is_training():
+            time.sleep(1)
+    except KeyboardInterrupt:
+        print("Not waiting any longer. Training still stops when its matches are over.")
+        return
+    print("Training has stopped. You can close the bot windows.")
 
 
 def cmd_wipe(a):

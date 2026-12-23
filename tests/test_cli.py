@@ -105,6 +105,38 @@ def test_new_models_learn_from_the_right_demonstrations(monkeypatch, tmp_path):
     asyncio.run(train.main(args))                        # recordings exist: copy them, play none
     assert not calls
 
+    # Asked to stop while recording: no further round is played, and the next start records only the rest.
+    for f in tmp_path.iterdir():
+        f.unlink()
+    copied.clear()
+    real = play
+
+    async def play_then_stop(*x, **k):
+        (tmp_path / "STOP").touch()
+        return await real(*x, **k)
+    monkeypatch.setattr(train, "play", play_then_stop)
+    asyncio.run(train.main(args))
+    assert len(calls) == 2 and not copied and '"stopped"' in (tmp_path / "log.jsonl").read_text().splitlines()[-1]
+    (tmp_path / "STOP").unlink()
+    monkeypatch.setattr(train, "play", real)
+    asyncio.run(train.main(args))
+    assert calls.count(("singleplayer", True)) == 6 and calls.count(("private_room", True)) == 6 and len(copied) == 2
+    assert not list(tmp_path.glob("*.part"))
+
+
+def test_stop_waits_for_the_end_and_notices_another_copy(monkeypatch, tmp_path, capsys):
+    monkeypatch.setattr(cli, "RUNS", tmp_path)
+    monkeypatch.setattr(cli.time, "sleep", lambda s: None)
+    left = [True, True, True, False]
+    monkeypatch.setattr(cli, "is_training", lambda: left.pop(0))
+    (tmp_path / "TRAINING").touch()
+    cli.main(["stop"])
+    assert not left and (tmp_path / "STOP").exists() and "has stopped" in capsys.readouterr().out
+    (tmp_path / "TRAINING").unlink()
+    monkeypatch.setattr(cli, "is_training", lambda: True)
+    cli.main(["stop"])
+    assert "was not started from" in capsys.readouterr().out
+
 
 def test_progress_compares_each_robot_with_itself():
     row = lambda i, a, b: {"model": "solo", "update": i, "matches": i, "mean": 1, "scores": [["254", "blue", a, 0, 0], ["1690", "blue", b, 0, 0]]}
