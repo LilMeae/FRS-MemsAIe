@@ -446,6 +446,14 @@ def special_name(robot):
     return "-" + robot["label"].replace(" ", "-") if robot else ""
 
 
+def share(first, windows):
+    """Split the windows into matches: a room match of `first` robots, then more rooms from what is left (1: a solo match)."""
+    sizes = [first]
+    while sum(sizes) < windows:
+        sizes.append(min(6, windows - sum(sizes)))
+    return sizes
+
+
 def by_people(name, robot):
     """Matches by people that suit this model. The unified model learns to play alone from solo ones too."""
     from .human import load                                  # it needs this module
@@ -500,14 +508,39 @@ async def main(a):
         return usable(await asyncio.gather(*(
             safe(w, play(w, net, a.robot or (robots[i] if i < len(robots) else pick()), a.seconds, driver())) for i, w in enumerate(wins))))
 
-    async def room_round(wins, net, n, driver=lambda: None, robot=None):
-        bots = mirror(n, a.robot or robot)
-        code = await wins[0].host_room(bots[0])
-        for w, b in zip(wins[1:n], bots[1:]):                # one at a time, so teams fill evenly
-            await w.join_room(code, b)
-        await wins[0].start_room(n)
+    async def room_match(wins, net, opening, driver, robot):
+        bots = mirror(len(wins), a.robot or robot)
+        async with opening:                                  # one room at a time, to go easy on the site
+            code = await wins[0].host_room(bots[0])
+            for w, b in zip(wins[1:], bots[1:]):             # one at a time, so teams fill evenly
+                await w.join_room(code, b)
+            await wins[0].start_room(len(wins))
         return usable(await asyncio.gather(*(
             safe(w, play(w, net, b, a.seconds, driver(), mode="private_room")) for w, b in zip(wins, bots))))
+
+    async def room_round(wins, net, alone, n, driver=lambda: None, robot=None):
+        """Room matches in every window. Returns (the room matches, the solo matches).
+
+        A window left over, or whose room did not open, plays a solo match with the network `alone`.
+        """
+        rooms, solos, opening, at = [], [], asyncio.Lock(), 0
+
+        async def match(some):
+            if len(some) > 1:
+                try:
+                    rooms.append(await room_match(some, net, opening, driver, robot))
+                    return
+                except SiteBlocked:
+                    raise
+                except Exception as e:
+                    say({"windows": [w.index for w in some], "room": "did not open, so these play solo", "error": repr(e)[:300]})
+            solos.extend(await solo_round(some, alone, driver))
+        jobs = []
+        for size in share(n, len(wins)):
+            jobs.append(match(wins[at:at + size]))
+            at += size
+        await asyncio.gather(*jobs)
+        return [got for got in rooms if got], solos
 
     async with async_playwright() as pw:
         wins = [await Window(pw, i).connect() for i in range(a.windows)]
@@ -549,10 +582,20 @@ async def main(a):
                     return
                 # Up to half the windows show robots whose special matters, a different one each time.
                 some = [SPECIALS[(k * max(1, len(wins) // 2) + i) % len(SPECIALS)] for i in range(max(1, len(wins) // 2))]
-                got = await (solo_round(wins, L.actor(), Driver, some) if L is solo else
-                             room_round(wins, L.actor(), sizes[-1 - k % len(sizes)], Driver, SPECIALS[2 * k % len(SPECIALS)] if k % 2 == 0 else None))
-                saved += [t for t, _ in got]
-                keep(got, kind="demonstration", model=L.name, room=L is uni)
+                if L is solo:
+                    rooms, solos = [], await solo_round(wins, L.actor(), Driver, some)
+                    saved += [t for t, _ in solos]
+                else:
+                    net = L.actor()
+                    rooms, solos = await room_round(wins, net, net, sizes[-1 - k % len(sizes)], Driver, SPECIALS[2 * k % len(SPECIALS)] if k % 2 == 0 else None)
+                    saved += [t for got in rooms for t, _ in got]
+                    solo_demos += [t for t, _ in solos]
+                    if solos and (RUNS / "demos.pt").exists():     # else the solo model would take these few for a whole set
+                        save(RUNS / "demos.pt", solo_demos)
+                for got in rooms:
+                    keep(got, kind="demonstration", model=L.name, room=True)
+                keep(solos, kind="demonstration", model=solo.name, room=False)
+                got = sum(rooms, []) + solos
                 say({"model": L.name, "demo_scores": [[i["robot"], i["alliance"], i["score"]] for _, i in got], "hz": [i["hz"] for _, i in got], "kept": True})
                 save(RUNS / file, saved)
                 part.write_text(str(k + 1))
@@ -575,33 +618,46 @@ async def main(a):
             say({"model": L.name, "imitation": imitate(L.net, demos, people=theirs), "learned_to_stand_still": teach_still(L.net, demos, theirs)})
             L.save()
 
-        r = 0
+        r, waiting = 0, []                                   # waiting: solo matches from room rounds, for the solo model's next update
         while a.rounds < 0 or r < a.rounds:
             if stopping() or not await windows_ready(wins):
                 break
             L = solo if a.mode == "solo" or (a.mode == "both" and r % 2 == 0) else uni
             r += 1
             net = L.actor()
+            rooms, solos, extra = [], [], 0
             try:
-                got = await (solo_round(wins, net) if L is solo else
-                             room_round(wins, net, sizes[L.st["updates"] % len(sizes)]))
+                if L is solo:
+                    solos = await solo_round(wins, net)
+                    if solos:                                # its network has not changed since those were played
+                        solos, waiting = solos + waiting, []
+                else:
+                    rooms, solos = await room_round(wins, net, solo.actor() if a.mode == "both" else net, sizes[L.st["updates"] % len(sizes)])
+                    extra = len(solos)
+                    if a.mode == "both":
+                        solos, waiting = [], waiting + solos
             except SiteBlocked:
                 raise
             except Exception as e:
                 say({"model": L.name, "error": repr(e)[:300]})
-                got = []
+            got = sum(rooms, []) + solos
             if not got:
                 await asyncio.sleep(10)
                 continue
-            info = ppo(L.net, L.opt, [rescale(t, L.st["usual"], i["robot"]) for t, i in got], critic_only=L.st["warm"] > 0,
+            # Scores alone and in a room differ. Only with --mode unified does one model play both.
+            usual = L.st["usual"], (L.st["usual"] if L is solo else L.st.setdefault("usual_alone", {}))
+            each = [(t, i, usual[k]) for k, part in enumerate((sum(rooms, []), solos)) for t, i in part]
+            info = ppo(L.net, L.opt, [rescale(t, u, i["robot"]) for t, i, u in each], critic_only=L.st["warm"] > 0,
                        people=pulls[L.name], pull=PULL * 0.5 ** (L.st.get("pulled", 0) / FADE))
             L.st["pulled"] = L.st.get("pulled", 0) + (pulls[L.name] is not None and L.st["warm"] == 0)
             L.st["warm"] = max(0, L.st["warm"] - 1)
-            for _, i in got:
-                remember(L.st["usual"], i["robot"], i["score"])
+            for _, i, u in each:
+                remember(u, i["robot"], i["score"])
             L.st["updates"] += 1
-            keep(got, kind="training", model=L.name, room=L is uni, update=L.st["updates"])
-            L.st["matches"] += len(got) if L is solo else 1
+            for part in rooms:
+                keep(part, kind="training", model=L.name, room=True, update=L.st["updates"])
+            keep(solos, kind="training", model=L.name, room=False, update=L.st["updates"])
+            L.st["matches"] += len(rooms) + len(solos)
             scores = [i["score"] for _, i in got]
             mean = sum(scores) / len(scores)
             # Robots differ a lot, so "best" goes by a running average rather than one lucky draw.
@@ -614,5 +670,6 @@ async def main(a):
                    "avg": round(L.st["avg"], 1),
                    "scores": [[i["robot"], i["alliance"], i["score"], i["fire_speed"], i["special"]] for _, i in got], "hz": min(i["hz"] for _, i in got), "kept": True, **info}
             if L is uni:
-                row["teams"] = "%dv%d" % tuple(sum(i["alliance"] == c for _, i in got) for c in ("blue", "red"))
+                row["teams"] = " + ".join(["%dv%d" % tuple(sum(i["alliance"] == c for _, i in part) for c in ("blue", "red")) for part in rooms]
+                                          + ["solo"] * extra)
             say(row)

@@ -1,3 +1,4 @@
+import json
 import argparse
 
 import pytest
@@ -256,3 +257,56 @@ def test_wipe_moves_or_deletes_only_after_checks(monkeypatch, tmp_path):
     monkeypatch.setattr("builtins.input", lambda _: "delete")
     cli.main(["wipe", "--delete"])
     assert not left() and len(list(kept.iterdir())) == 4  # earlier archives survive
+
+
+def test_every_window_plays_in_every_round(monkeypatch, tmp_path):
+    """Windows left over from a room match play another one, or a solo match for the solo model."""
+    import asyncio
+    import torch
+    from frs_ai import train
+
+    assert [train.share(n, 6) for n in range(2, 7)] == [[2, 4], [3, 3], [4, 2], [5, 1], [6]]
+    assert train.share(2, 2) == [2] and train.share(3, 4) == [3, 1] and train.share(2, 5) == [2, 3]
+    played, rooms, learned, broken = [], [], [], set()
+
+    class Win:
+        def __init__(self, pw, index): self.index, self.gpu, self.closed = index, "test", False
+        async def connect(self): return self
+        async def host_room(self, r):
+            if self.index in broken:
+                raise RuntimeError("no private room code appeared")
+            rooms.append([self.index]); return str(len(rooms) - 1)
+        async def join_room(self, code, r): rooms[int(code)].append(self.index)
+        async def start_room(self, n): assert n == len(rooms[-1])
+
+    async def play(w, net, robot, seconds, driver=None, mode="singleplayer"):
+        played.append((w.index, mode, net.pi.bias[0].item()))
+        side = "red" if mode == "private_room" and any(w.index in r[1::2] for r in rooms[-2:]) else "blue"
+        return ({"rew": torch.zeros(200), "ego": torch.zeros(200, EGO), "act": torch.zeros(200, train.live.S.ACT_DIM), "solo": torch.tensor(mode == "singleplayer")},
+                {"robot": "254", "alliance": side, "score": 1.0, "hz": 9, "fire_speed": 0, "special": 0})
+
+    def ppo(net, opt, trs, **k):
+        learned.append([bool(t["solo"]) for t in trs])
+        return {}
+    for name, value in (("Window", Win), ("play", play), ("ppo", ppo), ("RUNS", tmp_path), ("rescale", lambda t, u, r: t), ("by_people", lambda *x: ([], []))):
+        monkeypatch.setattr(train, name, value)
+    for name, mark in (("solo", 1.0), ("unified", 2.0)):     # saved models, told apart by one number
+        L = train.Learner(name)
+        L.net.pi.bias.data[0] = mark
+        L.st["updates"] = 3                                  # the next room round is 3v2
+        L.save()
+    asyncio.run(train.main(cli.parser().parse_args(["train", "--windows", "6", "--rounds", "3"])))
+    rounds = [sorted(played[i:i + 6]) for i in range(0, 18, 6)]
+    assert len(played) == 18 and all([p[0] for p in r] == list(range(6)) for r in rounds)
+    assert rounds[1] == [(i, "private_room", 2.0) for i in range(5)] + [(5, "singleplayer", 1.0)]
+    assert learned == [[True] * 6, [False] * 5, [True] * 7]  # the extra solo match went to the solo model
+    log = [json.loads(x) for x in (tmp_path / "log.jsonl").read_text().splitlines()]
+    assert [x["teams"] for x in log if "teams" in x] == ["3v2 + solo"]
+
+    played.clear(); learned.clear(); rooms.clear()
+    broken.add(0)                                            # the first room does not open: its windows play solo
+    asyncio.run(train.main(cli.parser().parse_args(["train", "--windows", "6", "--rounds", "1", "--mode", "unified"])))
+    assert sorted(p[0] for p in played) == list(range(6)) and learned == [[True] * 6]
+    broken.clear(); played.clear(); learned.clear(); rooms.clear()
+    asyncio.run(train.main(cli.parser().parse_args(["train", "--windows", "6", "--rounds", "1", "--mode", "unified"])))
+    assert sorted(len(r) for r in rooms) == [2, 4] and learned == [[False] * 6]

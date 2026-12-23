@@ -10,7 +10,7 @@ Trains until stopped, continuing from the models in `runs/`. Only one training c
 |---|---|---|
 | `--mode both\|solo\|unified` | `both` | Which model to train. `both` alternates between them. |
 | `--robot NAME` | all robots | Train a specialist: a copy of the shared model that only plays this robot. See below. |
-| `--windows N` | 4 | Chrome windows, 2-6. Solo rounds use all of them; room matches cycle through 2 up to N robots, so 6 includes 3v3. |
+| `--windows N` | 4 | Chrome windows, 2-6. All of them play in every round. Room rounds cycle through matches of 2 up to N robots, so 6 includes 3v3; the windows left over play another room match, or a solo match if it is only one. |
 | `--demos N` | 3 for a new model with no recordings | First play N new rounds of each kind with the hand-written driver and copy it. **Restarts both models.** |
 | `--imitate` | off | Restart both models from the saved demonstrations, without playing new ones |
 | `--rounds N` | no limit | Stop after N rounds |
