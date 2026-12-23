@@ -6,9 +6,9 @@ import torch
 from frs_ai import live
 from frs_ai.browser import Window
 from frs_ai.driver import Driver
-from frs_ai.model import Policy
+from frs_ai.model import EGO, OTHER, Policy
 from frs_ai.robots import ALL, BANNED, POOL, pick
-from frs_ai.train import mirror, reward
+from frs_ai.train import mirror, reward, shaped
 
 BOT = POOL[0]
 
@@ -94,10 +94,51 @@ def test_scoring_is_zero_sum():
     assert ours == -theirs                               # what one alliance gains, the other loses
 
 
-def test_picking_up_and_dropping_fuel_earns_nothing():
-    empty, full = (0, 0, 0, 0), (0, 0, 40, 0)
-    assert reward(empty, full, BOT, False) > 0
-    assert reward(empty, full, BOT, False) + reward(full, empty, BOT, False) == 0
+def match(own, zone=None, mates=None, end=False, **more):
+    """A made-up recording: fuel in our robot, on our zone's floor, and in a teammate, at each decision."""
+    n = len(own)
+    ego, oth, grid = torch.zeros(n, EGO), torch.zeros(n, 5, OTHER), torch.zeros(n, 2, 16, 32, dtype=torch.uint8)
+    ego[:, 7] = torch.tensor(own) / 50
+    ego[:, 20 + live.S.PHASE_ID["endgame"]], ego[:, 16] = 1, 0.01 if end else 0.9
+    if mates:
+        oth[:, 0, :2], oth[:, 0, 18] = 1, torch.tensor(mates) / 50
+    grid[:, 0, 5, 3] = 16 * torch.tensor(zone or [0] * n)
+    grid[:, 0, 5, 20] = 160                                  # fuel elsewhere on the field is worth nothing
+    return {"ego": ego, "oth": oth, "grid": grid, "rew": torch.zeros(n), "points_only": torch.tensor(True), **more}
+
+
+def test_moving_fuel_home_pays_and_a_pass_costs_little():
+    pay = lambda tr: 10 * float(shaped(tr)[0])               # in points
+    pickup, plow = pay(match([0, 10])), pay(match([0, 0], [0, 10]))
+    passed, lost = pay(match([10, 0], [0, 10])), pay(match([10, 0]))
+    assert 1.4 < pickup < 1.5 and 0.9 < plow < 1.0
+    assert lost < -1.4 and -0.6 < passed < -0.4
+    assert pay(match([0, 0], [10, 0], [0, 10])) > 0.4        # a teammate picking up our pass is not a loss
+
+
+def test_pay_for_fuel_cannot_be_farmed():
+    from frs_ai.train import returns
+    still = match([5] * 60, [3] * 60, end=True)
+    busy = match([5] + [0, 10, 3] * 19 + [0, 20], [3] + [10, 0, 7] * 19 + [2, 12], end=True)
+    a, b = (float(returns({"rew": shaped(m)})[0]) for m in (still, busy))
+    assert abs(a - b) < 1e-4                                 # the same in total, whatever was done with the fuel
+
+
+def test_older_recordings_are_not_paid_twice():
+    new, own = match([0, 10, 4]), torch.tensor([0, 10.0, 4])
+    old = {k: v for k, v in new.items() if k != "points_only"}
+    old["rew"] = torch.cat([0.1 * 0.15 * own.diff(), torch.zeros(1)])
+    assert torch.allclose(shaped(old), shaped(new), atol=1e-6)
+
+
+def test_the_zone_on_the_map_is_our_own_for_both_alliances():
+    from frs_ai.train import worth
+    for flip in (False, True):
+        v = view(1, 0, flip=flip)
+        s = 1 if flip else -1                                # blue's wall is at -x
+        v["fuel"].update(pos=[s * 6.0, .075, 1.0, s * 4.4, .075, 0, s * 3.9, .075, 2.0, -s * 6.0, .075, 0], where=[0] * 4, count=4)
+        o = live.view_to_obs(v, 0, BOT)
+        assert abs(float(worth(dict(zip(("ego", "oth", "grid"), o)))) - (.15 * 8 + .10 * 2)) < 1e-4
 
 
 def test_win_bonus_is_zero_sum_and_the_same_for_every_robot():
@@ -105,9 +146,9 @@ def test_win_bonus_is_zero_sum_and_the_same_for_every_robot():
     usual = {"weak": [50, 40.0], "strong": [50, 400.0]}
     raw = torch.zeros(5)
     for label in usual:
-        end = [rescale({"rew": raw, "win": torch.tensor(outcome(*s))}, usual, label)["rew"] for s in ((90, 50), (50, 90), (70, 70))]
+        end = [rescale({**match([0] * 5), "rew": raw, "win": torch.tensor(outcome(*s))}, usual, label)["rew"] for s in ((90, 50), (50, 90), (70, 70))]
         assert [float(e[-1]) for e in end] == [WIN_BONUS, -WIN_BONUS, 0] and not any(e[:-1].any() for e in end)
-    assert not raw.any() and not rescale({"rew": raw}, usual, "weak")["rew"].any()      # solo and older recordings: none
+    assert not raw.any() and not rescale({**match([0] * 5), "rew": raw}, usual, "weak")["rew"].any()      # solo and older recordings: none
 
 
 @pytest.mark.parametrize("n_red, ends, win", [(1, True, 1.0), (0, True, 0.0), (1, False, 0.0)])
@@ -205,7 +246,7 @@ def test_weak_and_strong_robots_teach_equally():
     for _ in range(40):
         remember(usual, "weak", 40.0)
         remember(usual, "strong", 400.0)
-    a, b = (rescale({"rew": torch.tensor([s / 10])}, usual, k)["rew"].item() for k, s in (("weak", 40.0), ("strong", 400.0)))
+    a, b = (rescale({**match([0]), "rew": torch.tensor([s / 10])}, usual, k)["rew"].item() for k, s in (("weak", 40.0), ("strong", 400.0)))
     assert 0.7 < a / b < 1.3                             # each had one usual match
     assert scale({}, "new") == 1.0 and 1.5 < scale(usual, "new") < 3
 

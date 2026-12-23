@@ -83,7 +83,8 @@ def test_new_models_learn_from_the_right_demonstrations(monkeypatch, tmp_path):
 
     async def play(w, net, robot, seconds, driver=None, mode="singleplayer"):
         calls.append((mode, driver is not None))
-        return ({"rew": torch.full((200,), float(mode == "private_room")), "ego": torch.zeros(200, EGO), "act": torch.zeros(200, train.live.S.ACT_DIM), "oth": torch.zeros(200, 5, OTHER)},
+        return ({"rew": torch.full((200,), float(mode == "private_room")), "ego": torch.zeros(200, EGO), "act": torch.zeros(200, train.live.S.ACT_DIM), "oth": torch.zeros(200, 5, OTHER),
+                 "grid": torch.zeros(200, 2, 16, 32, dtype=torch.uint8), "points_only": torch.tensor(True)},
                 {"robot": "254", "alliance": "blue", "score": 1.0, "hz": 9})
 
     def imitate(net, demos, people=()):

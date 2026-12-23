@@ -203,5 +203,6 @@ def test_wiping_keeps_matches_by_people(monkeypatch, tmp_path):
     (tmp_path / "runs").mkdir()
     (tmp_path / "runs" / "solo.pt").write_text("x")
     human.keep({"act": torch.zeros(1)}, "a")
+    monkeypatch.setattr(cli, "take_lock", lambda: type("Lock", (), {"close": lambda self: None})())    # real training may be running
     cli.main(["wipe"])
     assert (human.REPLAYS / "ready" / "a.pt").exists() and not (tmp_path / "runs" / "solo.pt").exists()

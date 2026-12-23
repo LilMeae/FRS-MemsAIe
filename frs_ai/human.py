@@ -55,6 +55,7 @@ def demonstration(steps, my_id):
     foes = any(r["alliance"] != al for r in last["robots"])
     over = last["phase"] not in live.S.PHASE_ID
     tr["score"], tr["win"] = torch.tensor(float(ours)), torch.tensor(outcome(ours, theirs) if foes and over else 0.0)
+    tr["points_only"] = torch.tensor(True)                   # see train.shaped()
     tr["room"] = torch.tensor(len(last["robots"]) > 1)
     return tr
 

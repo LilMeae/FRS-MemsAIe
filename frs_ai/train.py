@@ -19,18 +19,18 @@ from playwright.async_api import async_playwright
 from . import live
 from .browser import SiteBlocked, Window
 from .driver import Driver
-from .model import OTHER, STATE, STATS, Policy, upgrade_ego, upgrade_net, widen_to
+from .model import GW, OTHER, STATE, STATS, Policy, upgrade_ego, upgrade_net, widen_to
 from .paths import RUNS
 from .robots import from_stats, pick
 from .stats import Tracker, record
 
 HZ = 10.0
-GAMMA, LAM = 0.997, 0.95
-HOLD, MOVE_COST = 0.15, 1.0                                 # in points; see reward()
+GAMMA, LAM = 0.9985, 0.98                                    # a reward 46 seconds away counts half
+HOLD, ZONE, MOVE_COST = 0.15, 0.10, 1.0                     # in points; see worth() and reward()
 WIN_BONUS = 2.0                                             # a fifth of the robot's usual score; see rescale()
 PEOPLE = 0.75                                               # share of the copying that goes to matches by people, if any
 PULL, FADE = 0.1, 100                                       # training's pull towards them, halved every FADE updates
-SCHEME = 2                                                  # raise this when room rewards change
+SCHEME = 3                                                  # raise this when rewards change
 DEV = torch.device("cuda" if torch.cuda.is_available() else "cpu")
 
 
@@ -51,16 +51,48 @@ def total(view, al):
 
 
 def reward(prev, cur, robot, shooting):
-    """prev/cur: (own points, opponent points, fuel held, speed). In tenths of a point.
+    """prev/cur: (own points, opponent points, fuel held, speed). In tenths of a point. shaped() adds the fuel.
 
     Zero-sum: a point for the opponents costs exactly what a point for us earns.
     Shooting while driving costs up to MOVE_COST points a tick at full speed, scaled by how badly
     this robot shoots on the move: nothing at 100%, the full amount at 0%, and zero when stopped.
     """
     margin = (cur[0] - prev[0]) - (cur[1] - prev[1])
-    held = HOLD * (cur[2] - prev[2])                         # repaid when the fuel leaves, so not farmable
     move = MOVE_COST * (1 - robot["shoot_on_move"]) * min(1.0, cur[3] / robot["speed"]) if shooting else 0.0
-    return 0.1 * (margin + held - move)
+    return 0.1 * (margin - move)
+
+
+def worth(tr):
+    """What the fuel is worth to the alliance at each decision, in points, from the recorded observations.
+
+    A ball in one of its robots is worth HOLD and one on the floor of its own zone ZONE; anywhere else, nothing.
+    So passing and plowing fuel home pay at once, and passing costs much less than losing the ball.
+    """
+    cols = round(live.S.ZONE_DEPTH / (2 * live.S.HALF_X / GW))  # of the whole-field map: the 8 nearest our wall
+    floor = tr["grid"][:, 0, :, :cols].float().sum((1, 2)) / 16
+    mates = (tr["oth"][..., 1] * tr["oth"][..., 18]).sum(1)
+    return HOLD * 50 * (tr["ego"][:, 7] + mates) + ZONE * floor
+
+
+def finished(tr):
+    """Did the recording run to the end of the match? (endgame, under 3 seconds left)"""
+    last = tr["ego"][-1]
+    return bool(last[20 + live.S.PHASE_ID["endgame"]] > 0 and last[16] < 0.1)
+
+
+def shaped(tr):
+    """The rewards, plus pay for moving fuel to better places.
+
+    Each step pays GAMMA * worth after - worth before, and the end of the match takes back what is left.
+    In total that is the same for every way of playing, so it guides learning but cannot be farmed.
+    """
+    w, rew = worth(tr), tr["rew"].clone()
+    if "points_only" not in tr:                              # older recordings already hold pay for the robot's own fuel
+        rew[:-1] -= 0.1 * 0.15 * 50 * tr["ego"][:, 7].diff()
+    rew[:-1] += 0.1 * (GAMMA * w[1:] - w[:-1])
+    if finished(tr):
+        rew[-1] -= 0.1 * w[-1]
+    return rew
 
 
 def mirror(n, robot=None):
@@ -89,11 +121,11 @@ def outcome(ours, theirs):
 
 
 def rescale(tr, usual, label):
-    """Weigh robots equally, then add the win bonus (or take it away) at the end of a finished room match.
+    """Add the pay for fuel, weigh robots equally, then add the win bonus (or take it away) at the end of a finished room match.
 
     The bonus comes after the scaling, so a win is worth the same with every robot.
     """
-    rew = tr["rew"] / scale(usual, label)
+    rew = shaped(tr) / scale(usual, label)
     rew[-1] += WIN_BONUS * float(tr.get("win", 0.0))
     return {**tr, "rew": rew}
 
@@ -163,7 +195,7 @@ async def play(win, net, robot, seconds=175.0, driver=None, greedy=False, mode="
     if len(tr["rew"]) < len(tr["act"]):
         tr["rew"].append(0.0)
     tr = {k: torch.stack([torch.as_tensor(x) for x in xs]) for k, xs in tr.items() if xs}
-    tr["score"] = torch.tensor(score)
+    tr["score"], tr["points_only"] = torch.tensor(score), torch.tensor(True)
     alone = len(seen.robots or ()) < 2 or all(r["alliance"] == al for r in seen.robots.values())
     tr["win"] = torch.tensor(0.0 if alone or not over else outcome(score, oppo))
     return tr, {"score": score, "opp": oppo, "alliance": al, "robot": robot["label"], "special": presses,
@@ -292,8 +324,8 @@ class Learner:
             net = upgrade_net(ck["net"])
             self.net.load_state_dict(net)
             self.st.update({"scheme": 1, **ck["state"]})     # a file without "usual" re-learns its critic first
-            if self.st["scheme"] != SCHEME and name.startswith("unified"):
-                self.st["warm"] = 2                          # let the critic learn the new room rewards first
+            if self.st["scheme"] != SCHEME:
+                self.st["warm"] = 2                          # let the critic learn the new rewards first
             self.st["scheme"] = SCHEME
             if ck.get("opt") and "usual" in ck["state"] and net is ck["net"]:
                 self.opt.load_state_dict(ck["opt"])

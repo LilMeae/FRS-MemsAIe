@@ -36,10 +36,26 @@ Three axes (forward, right, turn) from -1 to 1, and five buttons: intake, score,
 
 - **+1** for each point its alliance scores
 - **-1** for each point the opponents score. This is zero-sum: only the lead matters, and preventing a point is worth making one
-- **+0.15** for each fuel picked up, taken back when the fuel leaves the robot. This only guides early learning; it cannot be farmed.
+- **Moving fuel to better places**, see below
 - **Up to -1** for driving while shooting: `(1 - shoot on the move) x speed / top speed`. A robot rated 0% pays in full at top speed, one rated 95% almost nothing, and standing still is always free.
 
-At the end of a finished room match there is also a **win bonus**: plus a fifth of the robot's usual score for a win, minus the same for a loss, nothing for a tie. Solo matches have none, as there is nobody to beat. The bonus mostly shapes the last 30 seconds or so; before that the lead does the work.
+At the end of a finished room match there is also a **win bonus**: plus a fifth of the robot's usual score for a win, minus the same for a loss, nothing for a tie. Solo matches have none, as there is nobody to beat. It counts for less the further away the end is; early on, the lead does the work.
+
+### Fuel in better places
+
+Each ball has a worth, and the AI is paid when the total goes up and charged when it goes down (`worth()` and `shaped()` in `train.py`):
+
+| Where the ball is | Worth, in points |
+|---|---|
+| In a robot of its alliance | 0.15 |
+| On the floor of its own zone | 0.10 |
+| Anywhere else | 0 |
+
+So plowing a ball home earns 0.10 at once and passing it home costs only 0.05, instead of paying off much later when it is scored. That makes it worth stocking up while the hub is inactive. Nothing here can be farmed: moving a ball back takes the pay away, and the end of the match takes back what is left, so over a whole match it adds up to the same for every way of playing. Only points win.
+
+### Planning ahead
+
+A reward 46 seconds away counts half as much as one now (`GAMMA`), so an inactive shift is judged by what the next active one brings. `LAM` sets how far back a surprise is credited directly.
 
 There is no penalty per step. Matches have a fixed length, so it would take the same amount from every match and teach nothing.
 
