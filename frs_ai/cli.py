@@ -145,6 +145,40 @@ def cmd_stop(a):
     print("Training will finish its current matches (up to 3 minutes), save, and exit.")
 
 
+def cmd_wipe(a):
+    """Clear everything learned and recorded. Moves it aside unless --delete is given and confirmed."""
+    lock = take_lock()                  # held throughout, so training cannot start halfway
+    if not lock:
+        raise SystemExit("Training is running. Use `frs-ai stop` and wait for it to finish first.")
+    try:
+        (RUNS / "STOP").unlink(missing_ok=True)
+        files = sorted(p for p in RUNS.glob("*") if p.is_file())
+        if not files:
+            print("Nothing to wipe; the next training starts from zero.")
+            return
+        print(f"In {RUNS}:")
+        for p in files:
+            print(f"  {p.name:24}{p.stat().st_size / 1e6:8.1f} MB")
+        if a.delete:
+            try:
+                answer = input("This cannot be undone. Type delete to erase these files: ")
+            except EOFError:
+                answer = ""
+            if answer.strip().lower() != "delete":
+                raise SystemExit("Nothing was deleted.")
+            for p in files:
+                p.unlink()
+            print("Deleted. The next training starts from zero.")
+            return
+        old = RUNS / "old" / time.strftime("%Y-%m-%d-%H%M%S")
+        old.mkdir(parents=True)
+        for p in files:
+            p.rename(old / p.name)
+        print(f"Moved to {old}\nThe next training starts from zero. To undo, move the files back.")
+    finally:
+        lock.close()
+
+
 def cmd_status(a):
     log = RUNS / "log.jsonl"
     state = "running" if is_training() else "not running"
@@ -264,6 +298,8 @@ def parser():
     s.add_argument("--rounds", type=int, default=-1, help="stop after this many rounds (default: never)")
     s.add_argument("--seconds", type=float, default=175, help="longest match, in seconds")
     add("stop", cmd_stop, "stop training after the current matches")
+    s = add("wipe", cmd_wipe, "clear all models and training data, to start from zero")
+    s.add_argument("--delete", action="store_true", help="erase the files for good instead of moving them to runs/old (asks first)")
     s = add("status", cmd_status, "show training progress")
     s.add_argument("--robots", action="store_true", help="also list every robot")
     s = add("dashboard", cmd_dashboard, "open charts of every stat, for all robots or one")

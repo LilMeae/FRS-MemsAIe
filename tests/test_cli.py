@@ -196,3 +196,29 @@ def test_dashboard_holds_old_and_new_matches(monkeypatch, tmp_path):
     page = cli.dashboard_page()
     data = page.split('type="application/json">')[1].split("</script>")[0]
     assert json.loads(data)["rows"] == h and json.loads(data)["types"]["1690"] == "turret"
+
+
+def test_wipe_moves_or_deletes_only_after_checks(monkeypatch, tmp_path):
+    class Lock:
+        def close(self): pass
+    monkeypatch.setattr(cli, "RUNS", tmp_path)
+    fill = lambda: [(tmp_path / n).write_text(n) for n in ("solo.pt", "solo-254.pt", "demos.pt", "log.jsonl")]
+    left = lambda: sorted(p.name for p in tmp_path.iterdir() if p.is_file())
+    fill()
+    monkeypatch.setattr(cli, "take_lock", lambda: None)
+    with pytest.raises(SystemExit, match="running"):
+        cli.main(["wipe"])
+    assert len(left()) == 4
+    monkeypatch.setattr(cli, "take_lock", lambda: Lock())
+    cli.main(["wipe"])
+    kept, = (tmp_path / "old").iterdir()
+    assert not left() and (kept / "solo-254.pt").read_text() == "solo-254.pt"
+    cli.main(["wipe"])                                   # nothing left: harmless
+    fill()
+    monkeypatch.setattr("builtins.input", lambda _: "no")
+    with pytest.raises(SystemExit, match="Nothing was deleted"):
+        cli.main(["wipe", "--delete"])
+    assert len(left()) == 4
+    monkeypatch.setattr("builtins.input", lambda _: "delete")
+    cli.main(["wipe", "--delete"])
+    assert not left() and len(list(kept.iterdir())) == 4  # earlier archives survive

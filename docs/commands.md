@@ -55,6 +55,12 @@ A room match counts once for every bot in it. Matches from before this feature h
 
 Asks training to finish its current matches (up to 3 minutes), save and exit. Ctrl+C in the training window stops at once and loses only the matches being played. Closing every bot window also ends training; if only some are closed, they are reopened.
 
+## wipe
+
+Clears all models (specialists too), demonstrations, logs and match stats, so the next `train` starts from zero, beginning with new demonstrations. Use it after changing rewards or anything else that makes earlier training misleading.
+
+Files are moved to `runs/old/<date and time>`; move them back to undo it. `--delete` erases them for good instead, after you type `delete` to confirm; earlier copies in `runs/old` are left alone. It refuses to run while any training is running on the computer.
+
 ## play
 
 Plays one singleplayer match.

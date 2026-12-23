@@ -57,6 +57,7 @@ They pick a robot, ready up and wait for you to start. This works while training
 | `status` | Shows progress and recent errors; add `--robots` for every robot |
 | `dashboard` | Opens charts of every stat, for all robots or one |
 | `stop` | Finishes the current matches, saves and exits |
+| `wipe` | Moves all models and training data aside, to start from zero |
 | `play` | Plays one singleplayer match |
 | `join CODE` | Brings 1-5 bots into your private room |
 | `robots` | Lists the robots and their stats |
