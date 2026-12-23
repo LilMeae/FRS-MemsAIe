@@ -26,7 +26,9 @@ from .stats import Tracker, record
 
 HZ = 10.0
 GAMMA, LAM = 0.997, 0.95
-HOLD, MOVE_COST, OPP_COST = 0.15, 1.0, 0.5                  # in points; see reward()
+HOLD, MOVE_COST = 0.15, 1.0                                 # in points; see reward()
+WIN_BONUS = 2.0                                             # a fifth of the robot's usual score; see rescale()
+SCHEME = 2                                                  # raise this when room rewards change
 DEV = torch.device("cuda" if torch.cuda.is_available() else "cpu")
 
 
@@ -37,11 +39,11 @@ def total(view, al):
 def reward(prev, cur, robot, shooting):
     """prev/cur: (own points, opponent points, fuel held, speed). In tenths of a point.
 
-    Each point the opponents score costs OPP_COST, so stopping two is worth making one.
+    Zero-sum: a point for the opponents costs exactly what a point for us earns.
     Shooting while driving costs up to MOVE_COST points a tick at full speed, scaled by how badly
     this robot shoots on the move: nothing at 100%, the full amount at 0%, and zero when stopped.
     """
-    margin = (cur[0] - prev[0]) - OPP_COST * (cur[1] - prev[1])
+    margin = (cur[0] - prev[0]) - (cur[1] - prev[1])
     held = HOLD * (cur[2] - prev[2])                         # repaid when the fuel leaves, so not farmable
     move = MOVE_COST * (1 - robot["shoot_on_move"]) * min(1.0, cur[3] / robot["speed"]) if shooting else 0.0
     return 0.1 * (margin + held - move)
@@ -68,8 +70,18 @@ def remember(usual, label, score):
     usual[label] = [n + 1, avg + (score - avg) * max(0.1, 1 / (n + 1))]
 
 
+def outcome(ours, theirs):
+    return float((ours > theirs) - (ours < theirs))
+
+
 def rescale(tr, usual, label):
-    return {**tr, "rew": tr["rew"] / scale(usual, label)}
+    """Weigh robots equally, then add the win bonus (or take it away) at the end of a finished room match.
+
+    The bonus comes after the scaling, so a win is worth the same with every robot.
+    """
+    rew = tr["rew"] / scale(usual, label)
+    rew[-1] += WIN_BONUS * float(tr.get("win", 0.0))
+    return {**tr, "rew": rew}
 
 
 def recorded(tr):
@@ -90,14 +102,15 @@ async def play(win, net, robot, seconds=175.0, driver=None, greedy=False, mode="
     tr = {k: [] for k in ("ego", "oth", "grid", "act", "logp", "val", "rew")}
     prev, score, oppo, al, t0, ticks = None, 0.0, 0.0, None, time.time(), 0
     shooting, fire_speed, special, presses = False, [], live.Special(), 0
-    seen, my_id = Tracker(), None
+    seen, my_id, over = Tracker(), None, False
     try:
         while time.time() - t0 < seconds:
             tick = time.time()
             v = await win.state()
             if not v or v["phase"] not in live.S.PHASE_ID:
                 if prev is not None:
-                    break                                    # match over
+                    over = True
+                    break
                 await asyncio.sleep(0.05)
                 continue
             me = next((r for r in v["robots"] if r["local"] or r["id"] == v["localId"]), None)
@@ -138,6 +151,8 @@ async def play(win, net, robot, seconds=175.0, driver=None, greedy=False, mode="
         tr["rew"].append(0.0)
     tr = {k: torch.stack([torch.as_tensor(x) for x in xs]) for k, xs in tr.items() if xs}
     tr["score"] = torch.tensor(score)
+    alone = len(seen.robots or ()) < 2 or all(r["alliance"] == al for r in seen.robots.values())
+    tr["win"] = torch.tensor(0.0 if alone or not over else outcome(score, oppo))
     return tr, {"score": score, "opp": oppo, "alliance": al, "robot": robot["label"], "special": presses,
                 "fire_speed": round(float(np.mean(fire_speed)), 2) if fire_speed else None, "steps": ticks, "hz": round(ticks / max(1e-3, time.time() - t0), 1),
                 "stats": seen.result(my_id, al) if al else {}}
@@ -230,14 +245,17 @@ class Learner:
         self.name, self.path = name, RUNS / f"{name}.pt"
         self.net, self.opt = Policy().to(DEV), None
         # usual: each robot's [matches, average score]; warm: updates left that only train the critic
-        self.st = {"matches": 0, "updates": 0, "best": -1e9, "usual": {}, "warm": 2}
+        self.st = {"matches": 0, "updates": 0, "best": -1e9, "usual": {}, "warm": 2, "scheme": SCHEME}
         self.opt = torch.optim.Adam(self.net.parameters(), lr=1e-4, eps=1e-5)
         self.loaded = self.path.exists() and not fresh
         if self.loaded:
             ck = torch.load(self.path, map_location=DEV, weights_only=True)
             net = upgrade_net(ck["net"])
             self.net.load_state_dict(net)
-            self.st.update(ck["state"])                      # a file without "usual" re-learns its critic first
+            self.st.update({"scheme": 1, **ck["state"]})     # a file without "usual" re-learns its critic first
+            if self.st["scheme"] != SCHEME and name.startswith("unified"):
+                self.st["warm"] = 2                          # let the critic learn the new room rewards first
+            self.st["scheme"] = SCHEME
             if ck.get("opt") and "usual" in ck["state"] and net is ck["net"]:
                 self.opt.load_state_dict(ck["opt"])
 

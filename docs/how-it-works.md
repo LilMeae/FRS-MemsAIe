@@ -35,9 +35,13 @@ Three axes (forward, right, turn) from -1 to 1, and five buttons: intake, score,
 `reward()` in `frs_ai/train.py`, for each decision, in points:
 
 - **+1** for each point its alliance scores
-- **-0.5** for each point the opponents score, so preventing two points is worth making one
+- **-1** for each point the opponents score. This is zero-sum: only the lead matters, and preventing a point is worth making one
 - **+0.15** for each fuel picked up, taken back when the fuel leaves the robot. This only guides early learning; it cannot be farmed.
 - **Up to -1** for driving while shooting: `(1 - shoot on the move) x speed / top speed`. A robot rated 0% pays in full at top speed, one rated 95% almost nothing, and standing still is always free.
+
+At the end of a finished room match there is also a **win bonus**: plus a fifth of the robot's usual score for a win, minus the same for a loss, nothing for a tie. Solo matches have none, as there is nobody to beat. The bonus mostly shapes the last 30 seconds or so; before that the lead does the work.
+
+There is no penalty per step. Matches have a fixed length, so it would take the same amount from every match and teach nothing.
 
 ### Every robot counts equally
 

@@ -86,10 +86,45 @@ def test_moving_while_shooting_costs_more_for_weak_movers():
     assert reward(still, fast, bot(0.0), False) == reward(still, still, bot(0.0), False)   # driving is free otherwise
 
 
-def test_opponent_points_cost_half_what_ours_earn():
+def test_scoring_is_zero_sum():
     z = (0, 0, 0, 0)
-    assert reward(z, (5, 0, 0, 0), BOT, False) == -reward(z, (0, 10, 0, 0), BOT, False) > 0
-    assert reward(z, (5, 10, 0, 0), BOT, False) == 0
+    assert reward(z, (5, 0, 0, 0), BOT, False) == -reward(z, (0, 5, 0, 0), BOT, False) > 0
+    assert reward(z, (5, 5, 0, 0), BOT, False) == 0
+    ours, theirs = reward(z, (7, 3, 0, 0), BOT, False), reward(z, (3, 7, 0, 0), BOT, False)
+    assert ours == -theirs                               # what one alliance gains, the other loses
+
+
+def test_picking_up_and_dropping_fuel_earns_nothing():
+    empty, full = (0, 0, 0, 0), (0, 0, 40, 0)
+    assert reward(empty, full, BOT, False) > 0
+    assert reward(empty, full, BOT, False) + reward(full, empty, BOT, False) == 0
+
+
+def test_win_bonus_is_zero_sum_and_the_same_for_every_robot():
+    from frs_ai.train import WIN_BONUS, outcome, rescale
+    usual = {"weak": [50, 40.0], "strong": [50, 400.0]}
+    raw = torch.zeros(5)
+    for label in usual:
+        end = [rescale({"rew": raw, "win": torch.tensor(outcome(*s))}, usual, label)["rew"] for s in ((90, 50), (50, 90), (70, 70))]
+        assert [float(e[-1]) for e in end] == [WIN_BONUS, -WIN_BONUS, 0] and not any(e[:-1].any() for e in end)
+    assert not raw.any() and not rescale({"rew": raw}, usual, "weak")["rew"].any()      # solo and older recordings: none
+
+
+@pytest.mark.parametrize("n_red, ends, win", [(1, True, 1.0), (0, True, 0.0), (1, False, 0.0)])
+def test_only_finished_matches_with_opponents_have_a_winner(n_red, ends, win):
+    import asyncio
+    from frs_ai.train import play
+
+    class Win:
+        ticks = 0
+        async def wait_match(self): pass
+        async def send(self, *a): pass
+        async def release(self): pass
+        async def state(self):
+            self.ticks += 1
+            return dict(view(1, n_red), phase="over" if ends and self.ticks > 3 else "endgame")
+    tr, _ = asyncio.run(play(Win(), Policy(), BOT, 0.6, mode="private_room"))
+    assert float(tr["win"]) == win                       # blue leads 9 to 4 in this view
 
 
 def test_intake_end_faces_the_fuel():
