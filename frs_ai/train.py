@@ -159,15 +159,19 @@ def recorded(tr):
     return label, max(rises, 10 * float(tr["rew"].sum()))
 
 
-async def play(win, net, robot, seconds=175.0, driver=None, greedy=False, mode="singleplayer"):
-    """One full match. Returns the trajectory and the final score. Room matches are already started."""
+async def play(win, net, robot, seconds=175.0, driver=None, greedy=False, mode="singleplayer", teach=False):
+    """One full match. Returns the trajectory and the final score. Room matches are already started.
+
+    With teach the network plays, and the driver only notes what it would have done: see corrected().
+    """
     live.check_mode(mode)
     await (win.start_solo(robot) if mode == "singleplayer" else win.wait_match())
     tr = {k: [] for k in ("ego", "oth", "grid", "act", "logp", "val", "rew")}
     prev, score, oppo, al, t0, ticks = None, 0.0, 0.0, None, time.time(), 0
     shooting, fire_speed, fire_rough, special, presses, intake = False, [], [], live.Special(), 0, live.Intake()
+    notes = []
     if driver is not None:
-        driver.robot = robot
+        driver.robot, driver.noting = robot, teach
     seen, my_id, over, pace = Tracker(), None, False, Pace()
     try:
         while time.time() - t0 < seconds:
@@ -199,7 +203,11 @@ async def play(win, net, robot, seconds=175.0, driver=None, greedy=False, mode="
             with torch.no_grad():
                 a, lp, val = net.act(*obs, greedy=greedy)
             if driver is not None:
-                a, lp = with_still(torch.tensor([driver.act(v, me)], dtype=torch.float32)), torch.zeros(1)
+                says = with_still(torch.tensor([driver.act(v, me)], dtype=torch.float32))
+                if teach:
+                    notes.append(says[0])
+                else:
+                    a, lp = says, torch.zeros(1)
             for k, o in zip(("ego", "oth", "grid"), obs):
                 tr[k].append(o[0])
             tr["act"].append(a[0]); tr["logp"].append((lp if lp is not None else torch.zeros(1))[0]); tr["val"].append(val[0])
@@ -217,6 +225,8 @@ async def play(win, net, robot, seconds=175.0, driver=None, greedy=False, mode="
     if len(tr["rew"]) < len(tr["act"]):
         tr["rew"].append(0.0)
     tr = {k: torch.stack([torch.as_tensor(x) for x in xs]) for k, xs in tr.items() if xs}
+    if notes:
+        tr["teach"] = torch.stack(notes)
     tr["score"], tr["points_only"], tr["sides"] = torch.tensor(score), torch.tensor(True), torch.tensor(True)
     alone = len(seen.robots or ()) < 2 or all(r["alliance"] == al for r in seen.robots.values())
     tr["win"] = torch.tensor(0.0 if alone or not over else outcome(score, oppo))
@@ -252,8 +262,10 @@ def with_still(act):
 
 def widen(d):
     """Older recordings lack newer inputs and buttons: fill in what can be told."""
-    act = with_still(d["act"])
-    return {**d, "ego": real_hopper(upgrade_ego(d["ego"]), act), "oth": widen_to(d["oth"], OTHER), "act": act}
+    act, ego = with_still(d["act"]), upgrade_ego(d["ego"])
+    if "lesson" not in d:                                    # the presses in a correction are the driver's notes, not what was done
+        ego = real_hopper(ego, act)
+    return {**d, "ego": ego, "oth": widen_to(d["oth"], OTHER), "act": act}
 
 
 def tells_side(d):
@@ -263,6 +275,11 @@ def tells_side(d):
 
 def recordings(path):
     return [d for d in map(widen, torch.load(path, weights_only=True)) if tells_side(d)] if path.exists() else []
+
+
+def corrected(tr):
+    """A match the network played while the driver took notes, as a lesson: the driver's choices in place of its own."""
+    return {**{k: x for k, x in tr.items() if k not in ("teach", "logp", "val")}, "act": tr["teach"]}
 
 
 def about_special(D, R):
@@ -293,10 +310,12 @@ def imitate(net, demos, epochs=30, people=()):
 
     People play much better than the hand-written driver but there are fewer of their matches, so
     those are repeated until they make up PEOPLE of the lessons.
+    Stopping where it predicts unseen matches best (after 2 to 4 passes) made it play far worse: it wavers between choices.
     """
-    n, demos = sum(len(d["act"]) for d in demos), [*demos, *people]
-    D = {k: torch.cat([d[k] for d in demos]).to(DEV) for k in ("ego", "oth", "grid", "act")}
-    R = torch.cat([returns(d) for d in demos]).to(DEV)
+    sure = [d.get("sure", torch.ones(len(d["act"]), dtype=torch.bool)) for d in (*demos, *people)]
+    n, demos = int(sum(s.sum() for s in sure[:len(demos)])), [*demos, *people]
+    D = {k: torch.cat([d[k][s] for d, s in zip(demos, sure)]).to(DEV) for k in ("ego", "oth", "grid", "act")}
+    R = torch.cat([returns(d)[s] for d, s in zip(demos, sure)]).to(DEV)
     order = torch.randperm(len(R), device=DEV)
     test, train = order[:len(R) // 10], order[len(R) // 10:]
     theirs, ours = train[train >= n], train[train < n]
@@ -410,7 +429,7 @@ class Learner:
         self.name, self.path = name, RUNS / f"{name}.pt"
         self.net, self.opt = Policy().to(DEV), None
         # usual: each robot's [matches, average score]; warm: updates left that only train the critic
-        self.st = {"matches": 0, "updates": 0, "best": -1e9, "usual": {}, "warm": 2, "scheme": SCHEME}
+        self.st = {"matches": 0, "updates": 0, "best": -1e9, "usual": {}, "warm": 2, "scheme": SCHEME, "lessons": 0}
         self.opt = torch.optim.Adam(self.net.parameters(), lr=1e-4, eps=1e-5)
         self.knows_still = True
         self.loaded = self.path.exists() and not fresh
@@ -419,7 +438,7 @@ class Learner:
             net = upgrade_net(ck["net"])
             self.knows_still = len(ck["net"]["pi.bias"]) > live.S.STILL
             self.net.load_state_dict(net)
-            self.st.update({"scheme": 1, **ck["state"]})     # a file without "usual" re-learns its critic first
+            self.st.update({"scheme": 1, "lessons": LESSONS, **ck["state"]})     # a file without "usual" re-learns its critic first
             if self.st["scheme"] != SCHEME:
                 self.st["warm"] = 2                          # let the critic learn the new rewards first
             self.st["scheme"] = SCHEME
@@ -429,7 +448,7 @@ class Learner:
     def copy(self, base):
         """Start as a specialist: everything the shared model knows, with its own counts."""
         self.net.load_state_dict(base.net.state_dict())
-        self.st.update(usual=dict(base.st["usual"]), warm=base.st["warm"])
+        self.st.update(usual=dict(base.st["usual"]), warm=base.st["warm"], lessons=LESSONS)
         self.knows_still = base.knows_still
 
     def actor(self):
@@ -444,6 +463,9 @@ class Learner:
 def special_name(robot):
     """File name ending for one robot's own model: "-254", "-2910-V2", or nothing for the shared one."""
     return "-" + robot["label"].replace(" ", "-") if robot else ""
+
+
+LESSONS = 6                              # rounds in which the driver corrects a new model
 
 
 def share(first, windows):
@@ -504,11 +526,11 @@ async def main(a):
 
     usable = lambda rs: [r for r in rs if r and len(r[0].get("rew", [])) > 100]
 
-    async def solo_round(wins, net, driver=lambda: None, robots=()):
+    async def solo_round(wins, net, driver=lambda: None, robots=(), **how):
         return usable(await asyncio.gather(*(
-            safe(w, play(w, net, a.robot or (robots[i] if i < len(robots) else pick()), a.seconds, driver())) for i, w in enumerate(wins))))
+            safe(w, play(w, net, a.robot or (robots[i] if i < len(robots) else pick()), a.seconds, driver(), **how)) for i, w in enumerate(wins))))
 
-    async def room_match(wins, net, opening, driver, robot):
+    async def room_match(wins, net, opening, driver, robot, **how):
         bots = mirror(len(wins), a.robot or robot)
         async with opening:                                  # one room at a time, to go easy on the site
             code = await wins[0].host_room(bots[0])
@@ -516,9 +538,9 @@ async def main(a):
                 await w.join_room(code, b)
             await wins[0].start_room(len(wins))
         return usable(await asyncio.gather(*(
-            safe(w, play(w, net, b, a.seconds, driver(), mode="private_room")) for w, b in zip(wins, bots))))
+            safe(w, play(w, net, b, a.seconds, driver(), mode="private_room", **how)) for w, b in zip(wins, bots))))
 
-    async def room_round(wins, net, alone, n, driver=lambda: None, robot=None):
+    async def room_round(wins, net, alone, n, driver=lambda: None, robot=None, **how):
         """Room matches in every window. Returns (the room matches, the solo matches).
 
         A window left over, or whose room did not open, plays a solo match with the network `alone`.
@@ -528,13 +550,13 @@ async def main(a):
         async def match(some):
             if len(some) > 1:
                 try:
-                    rooms.append(await room_match(some, net, opening, driver, robot))
+                    rooms.append(await room_match(some, net, opening, driver, robot, **how))
                     return
                 except SiteBlocked:
                     raise
                 except Exception as e:
                     say({"windows": [w.index for w in some], "room": "did not open, so these play solo", "error": repr(e)[:300]})
-            solos.extend(await solo_round(some, alone, driver))
+            solos.extend(await solo_round(some, alone, driver, **how))
         jobs = []
         for size in share(n, len(wins)):
             jobs.append(match(wins[at:at + size]))
@@ -571,12 +593,32 @@ async def main(a):
             if L.name in people and L.loaded and not L.knows_still and (shown or theirs):
                 say({"model": L.name, "learned_to_stand_still": teach_still(L.net, shown, theirs)})
                 L.save()
+
+        def learn(L):
+            """A new network that copies every recording for this model."""
+            demos, theirs, usual = [], [], {}
+            for part in ([solo_demos] if L is solo else [solo_demos, room_demos]):
+                usual = {}                                   # solo and room scores differ, so keep them apart
+                for t in part:
+                    remember(usual, *recorded(t))
+                demos += [rescale(t, usual, recorded(t)[0]) for t in part]
+            L.st["usual"] = usual
+            for part in people[L.name]:                      # their scores are far higher, so weigh them apart
+                usual = {}
+                for t in part:
+                    remember(usual, *recorded(t))
+                theirs += [rescale(t, usual, recorded(t)[0]) for t in part]
+            L.net.load_state_dict(Policy().state_dict())
+            say({"model": L.name, "imitation": imitate(L.net, demos, people=theirs), "learned_to_stand_still": teach_still(L.net, demos, theirs)})
+            L.save()
+
         for L, saved, file in ((solo, solo_demos, "demos.pt"), (uni, room_demos, "room_demos.pt")):
             if ("solo" if L is solo else "unified") not in kinds or L.loaded:
                 continue
             part = RUNS / (file + ".part")                   # rounds done, while a set of recordings is unfinished
             done = int(part.read_text()) if part.exists() and a.demos is None else 0
             n = a.demos if a.demos is not None else 3 if part.exists() or not saved else 0
+            L.st["lessons"] = max([int(t["lesson"]) + 1 for t in saved if "lesson" in t], default=0)    # those it can reuse
             for k in range(done, n):
                 if stopping() or not await windows_ready(wins):
                     return
@@ -602,21 +644,33 @@ async def main(a):
             part.unlink(missing_ok=True)
             if stopping():                                   # the next start copies the recordings
                 return
-            demos = []
-            for part in ([saved] if L is solo else [solo_demos, saved]):
-                usual = {}                                   # solo and room scores differ, so keep them apart
-                for t in part:
-                    remember(usual, *recorded(t))
-                demos += [rescale(t, usual, recorded(t)[0]) for t in part]
-            L.st["usual"] = usual
-            theirs = []
-            for part in people[L.name]:                      # their scores are far higher, so weigh them apart
-                usual = {}
-                for t in part:
-                    remember(usual, *recorded(t))
-                theirs += [rescale(t, usual, recorded(t)[0]) for t in part]
-            say({"model": L.name, "imitation": imitate(L.net, demos, people=theirs), "learned_to_stand_still": teach_still(L.net, demos, theirs)})
-            L.save()
+            learn(L)
+
+        # Copying alone leaves a model lost as soon as it gets somewhere the driver never goes, such as against a wall.
+        # So it plays, the driver notes what it would have done instead, and the model starts over with those notes added.
+        for L, saved, file in ((solo, solo_demos, "demos.pt"), (uni, room_demos, "room_demos.pt")):
+            if ("solo" if L is solo else "unified") not in kinds:
+                continue
+            for k in range(L.st["lessons"], LESSONS):
+                if stopping() or not await windows_ready(wins):
+                    return
+                net = L.actor()
+                if L is solo:
+                    rooms, solos = [], await solo_round(wins, net, Driver, teach=True)
+                else:
+                    rooms, solos = await room_round(wins, net, net, sizes[-1 - k % len(sizes)], Driver, teach=True)
+                got = sum(rooms, []) + solos
+                if not got:
+                    continue
+                for some in rooms:
+                    keep(some, kind="correction", model=L.name, room=True)
+                keep(solos, kind="correction", model=L.name, room=False)
+                say({"model": L.name, "correction": k + 1, "of": LESSONS, "scores": [[i["robot"], i["alliance"], i["score"]] for _, i in got], "hz": [i["hz"] for _, i in got]})
+                # Solo matches from room rounds stay with these: they correct the unified model, not the solo one.
+                saved += [{**corrected(t), "lesson": torch.tensor(k)} for t, _ in got]
+                save(RUNS / file, saved)
+                L.st["lessons"] = k + 1
+                learn(L)
 
         r, waiting = 0, []                                   # waiting: solo matches from room rounds, for the solo model's next update
         while a.rounds < 0 or r < a.rounds:

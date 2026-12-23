@@ -666,3 +666,22 @@ def test_lessons_about_the_special():
     assert torch.equal(D["act"][20:40, 7], act[20:40, 7]) and torch.allclose(D["act"][40:60, 7], torch.tensor(.01))
     old = {"ego": ego[20:40], "oth": torch.zeros(20, 5, M.OTHER), "act": act[20:40], "score": torch.tensor(5.)}
     assert not train.tells_side(old) and train.tells_side({**old, "sides": torch.tensor(True)})
+
+
+def test_driver_leaves_the_walls_beside_the_hub():
+    """Between the lanes it backs straight out; in the narrow lane at the wall it drives along it."""
+    from frs_ai.driver import Driver
+    from frs_ai.robots import POOL
+
+    def way(x, z, goal, noting=False, times=1):
+        d = Driver()
+        d.robot, d.noting = POOL[0], noting
+        me = {"team": POOL[0]["team"], "alliance": "blue", "pos": [x, 0, z], "quat": [0, 0, 0, 1], "hopperFuel": 0, "hopperCapacity": 40}
+        fuel = [c for i in range(20) for c in (goal + 0.1 * (i % 5), 0.05, 0.1 * (i // 5))]
+        view = {"hubs": {"blue": {"active": False}}, "clock": 20, "phase": "auto", "fuel": {"pos": fuel, "where": [0] * 20}}
+        return [[round(v, 1) for v in d.act(view, me)[:2]] for _ in range(times)]
+    assert way(-3.6, 3.5, 0) == [[1.0, -0.1]] and way(-3.6, 3.5, -6) == [[-1.0, -0.1]]
+    assert way(-4.4, -0.9, 0) == [[-1.0, 0.0]] and way(-3.0, 2.5, -6) == [[1.0, 0.0]]
+    # While it only takes notes it never adds the random moves that get it unstuck.
+    assert len({tuple(a) for a in way(-6.0, 1.55, 0, noting=True, times=40)}) == 1
+    assert len({tuple(a) for a in way(-6.0, 1.55, 0, times=40)}) > 1

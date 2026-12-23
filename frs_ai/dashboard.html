@@ -70,7 +70,7 @@ const CHOICES={
  range:['Matches',[['all','All'],...[50,200,1000].filter(n=>n<ROWS.length).map(n=>[String(n),'Latest '+n])]],
  robot:['Robot',[['all','All robots'],['type:turret','All turrets'],['type:dumper','All dumpers'],...uniq(r=>r.robot).map(r=>[r,r])]],
  model:['Model',[['all','All models'],...uniq(r=>r.model).map(r=>[r,r])]],
- kind:['From',[['training','Training'],['demonstration','Demonstrations (hand-written driver)'],['play','Play and join'],['all','Everything']]]};
+ kind:['From',[['training','Training'],['demonstration','Demonstrations (hand-written driver)'],['correction','Corrections (new model, driver takes notes)'],['play','Play and join'],['all','Everything']]]};
 for(const k in CHOICES)if(CHOICES[k][1].some(c=>c[0]===saved[k]))F[k]=saved[k];
 if(!saved.kind&&!ROWS.some(r=>r.kind==='training'))F.kind='all';
 const picks={};

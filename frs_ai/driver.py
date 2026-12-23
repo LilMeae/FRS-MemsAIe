@@ -33,6 +33,8 @@ TRIP, FILL = 4.0, 10.0                  # for the last load before the hub opens
 PATIENCE, PAUSE = 30, 100               # decisions spent on one ball, or on a pass, before giving up, and for how long
 JAMMED = 15                             # decisions without a shot after which the last few balls will not come out
 SWAP = 2.0                              # turn (radians) from which a robot with two intakes uses the other one instead
+LANES = (1.55, 3.4)                      # ways past the hub, metres to either side: the wide one, and the narrow one at the wall
+BESIDE = 1.3                            # this close to the hub line there is no room to change lanes
 TOWER = (-6.5, -1.0, 1.4)               # at our wall: where it begins, and from side to side, with room for a robot
 
 
@@ -77,7 +79,7 @@ def rate(robot, held, room, count, density, there, back, at_home, left=99.0, swe
 
 class Driver:
     def __init__(self, robot=None):
-        self.robot = robot
+        self.robot, self.noting = robot, False                 # noting: somebody else drives, so its own escapes are no use
         self.firing, self.hist, self.escape, self.tries, self.free = False, [], (0, 0, 0, 0), 0, 0
         self.clearing, self.pause, self.had, self.dry = False, 0, 0, 0
         self.goal, self.vain, self.skip = None, 0, []          # the ball it is after, for how long, and those to leave
@@ -168,7 +170,13 @@ class Driver:
             tx, tz = TOWER[0] + 0.4, z
         there = math.hypot(tx - x, tz - z) < 0.6
         # Cross the hub line through the lane beside it.
-        if (x < -S.HUB_X) != (tx < -S.HUB_X) and abs(x + S.HUB_X) < 2.6:
+        off, way = x + S.HUB_X, min(LANES, key=lambda w: abs(abs(z) - w))
+        if abs(off) < BESIDE and (way == LANES[1] or abs(abs(z) - way) > 0.45):
+            if abs(abs(z) - way) > 0.45:                       # against the hub or the wall between the lanes: straight back out
+                tx, tz = -S.HUB_X + math.copysign(BESIDE + 0.4, off), z
+            else:                                              # in the narrow lane: along it, and turn only once past the wall
+                tx, tz = -S.HUB_X + math.copysign(BESIDE + 0.4, tx + S.HUB_X), math.copysign(way, z)
+        elif (x < -S.HUB_X) != (tx < -S.HUB_X) and abs(x + S.HUB_X) < 2.6:
             lane = 1.55 if z >= 0 else -1.55
             tx, tz = (x, lane) if abs(z - lane) > 0.35 and abs(x + S.HUB_X) > 1.1 else (tx, lane)
 
@@ -192,7 +200,7 @@ class Driver:
             n, ax, az, turn = self.escape
             self.escape = (n - 1, ax, az, turn)
             out[:3] = ax, az, turn
-        elif len(self.hist) == 15 and not shoot and not self.passing and math.dist(self.hist[0], self.hist[-1]) < 0.15:
+        elif not self.noting and len(self.hist) == 15 and not shoot and not self.passing and math.dist(self.hist[0], self.hist[-1]) < 0.15:
             t = random.uniform(0, 2 * math.pi)
             self.tries, self.free = min(4, self.tries + 1), 0  # longer each time it is stuck again
             self.escape, self.hist = (8 * self.tries, math.cos(t), math.sin(t), random.choice((-1.0, 0.0, 1.0))), []

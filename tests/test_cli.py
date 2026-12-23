@@ -82,9 +82,9 @@ def test_new_models_learn_from_the_right_demonstrations(monkeypatch, tmp_path):
         async def join_room(self, code, r): pass
         async def start_room(self, n): pass
 
-    async def play(w, net, robot, seconds, driver=None, mode="singleplayer"):
-        calls.append((mode, driver is not None))
-        return ({"rew": torch.full((200,), float(mode == "private_room")), "ego": torch.zeros(200, EGO), "act": torch.zeros(200, train.live.S.ACT_DIM), "oth": torch.zeros(200, 5, OTHER),
+    async def play(w, net, robot, seconds, driver=None, mode="singleplayer", teach=False):
+        calls.append((mode, "teach" if teach else driver is not None))
+        return ({**({"teach": torch.ones(200, train.live.S.ACT_DIM)} if teach else {}), "rew": torch.full((200,), float(mode == "private_room")), "ego": torch.zeros(200, EGO), "act": torch.zeros(200, train.live.S.ACT_DIM), "oth": torch.zeros(200, 5, OTHER),
                  "grid": torch.zeros(200, 2, 16, 32, dtype=torch.uint8), "points_only": torch.tensor(True)},
                 {"robot": "254", "alliance": "blue", "score": 1.0, "hz": 9})
 
@@ -100,6 +100,10 @@ def test_new_models_learn_from_the_right_demonstrations(monkeypatch, tmp_path):
     args = cli.parser().parse_args(["train", "--windows", "2", "--rounds", "0"])
     asyncio.run(train.main(args))
     assert copied == {"solo": {False}, "unified": {False, True}}
+    six = train.LESSONS * 2                              # then each model plays while the driver corrects it
+    assert calls.count(("singleplayer", "teach")) == six and calls.count(("private_room", "teach")) == six
+    fixes = [t for t in torch.load(tmp_path / "demos.pt", weights_only=True) if "lesson" in t]
+    assert len(fixes) == six and all(t["act"].eq(1).all() and "teach" not in t for t in fixes)
     assert calls.count(("singleplayer", True)) == 6 and calls.count(("private_room", True)) == 6
     calls.clear()
     asyncio.run(train.main(args))                        # both saved now: nothing to copy
@@ -206,6 +210,7 @@ def test_closed_windows_are_reopened_unless_all_are_closed(monkeypatch, tmp_path
         played.append(w.index)
         w.closed = w.index == 1 or len(played) > 2                  # one window closes, then both
         raise RuntimeError("closed")
+    monkeypatch.setattr(train, "LESSONS", 0)
     monkeypatch.setattr(train, "Window", Win)
     monkeypatch.setattr(train, "play", match)
     monkeypatch.setattr(train, "RUNS", tmp_path)
@@ -288,7 +293,7 @@ def test_every_window_plays_in_every_round(monkeypatch, tmp_path):
     def ppo(net, opt, trs, **k):
         learned.append([bool(t["solo"]) for t in trs])
         return {}
-    for name, value in (("Window", Win), ("play", play), ("ppo", ppo), ("RUNS", tmp_path), ("rescale", lambda t, u, r: t), ("by_people", lambda *x: ([], []))):
+    for name, value in (("Window", Win), ("play", play), ("ppo", ppo), ("RUNS", tmp_path), ("LESSONS", 0), ("rescale", lambda t, u, r: t), ("by_people", lambda *x: ([], []))):
         monkeypatch.setattr(train, name, value)
     for name, mark in (("solo", 1.0), ("unified", 2.0)):     # saved models, told apart by one number
         L = train.Learner(name)
