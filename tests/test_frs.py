@@ -427,3 +427,132 @@ def test_an_older_model_learns_to_stand_still_and_changes_in_nothing_else():
     after, v1 = net.cpu()(*obs)
     assert torch.allclose(before[:, :S.STILL], after[:, :S.STILL], atol=1e-5) and torch.allclose(v0, v1, atol=1e-5)
     assert (((after[:, S.STILL] > 0) == (m["act"][:, S.STILL] > .5)).float().mean()) > 0.9
+
+
+def drive(x, active, fuel, hop=5, ticks=1, driver=None, robot="254", clock=20.0, cap=50):
+    """What the simple driver does as blue: its last (forward, right, turn, intake, score, ...)."""
+    v = view()
+    v["robots"][0].update(pos=[x, 0, 0.0], vel=[0, 0, 0], hopperFuel=hop, hopperCapacity=cap)
+    v["hubs"]["blue"]["active"], v["clock"] = active, clock
+    v["fuel"].update(pos=[c for a, b in fuel for c in (a, .075, b)], where=[0] * len(fuel), count=len(fuel))
+    d = driver or Driver(next(r for r in ALL if r["label"] == robot))
+    for _ in range(ticks):
+        out = d.act(v, v["robots"][0])
+    return out
+
+
+def spread(n, x0, x1, z0=-3.0, z1=3.0):
+    g = torch.Generator().manual_seed(n)
+    return [(x0 + (x1 - x0) * float(a), z0 + (z1 - z0) * float(b)) for a, b in torch.rand(n, 2, generator=g)]
+
+
+FEW, MANY = spread(36, -7.2, -4.5), spread(90, -7.2, -4.5)     # loose balls at home
+PILE = spread(150, -1.5, 1.5, -1.5, 1.5)                       # a dense pile mid-field
+
+
+def test_driver_weighs_its_zone_against_a_dense_pile_by_robot():
+    collects = lambda robot, fuel, **k: (lambda d: (drive(-5.5, True, fuel, driver=d, **k), d.clearing)[1])(Driver(next(r for r in ALL if r["label"] == robot)))
+    assert collects("1690", FEW + PILE) and not collects("254", FEW + PILE)      # few and scattered: only for the turret
+    assert collects("254", MANY + PILE)                                          # plenty at home: for the dumper as well
+    assert collects("254", FEW + PILE, clock=5.0)                               # no time left for a trip
+    assert not collects("1690", PILE) and collects("254", FEW)                   # no choice
+
+
+def test_a_bigger_hopper_favours_the_pile():
+    from frs_ai.driver import rate
+    dumper = next(r for r in ALL if r["label"] == "254")
+    gain = [rate(dumper, 0, cap, 150, 12, 5, 6, False) / rate(dumper, 0, cap, 25, 1.5, 1, 1, True) for cap in (15, 40, 100)]
+    assert gain[0] < gain[1] < gain[2]
+
+
+def test_robots_shoot_while_collecting_as_fast_as_their_rating_allows():
+    good, fair, poor = (drive(-5.5, True, MANY, hop=20, robot=r) for r in ("1690", "1360", "254"))
+    assert good[4] and fair[4] and not poor[4]               # 95% and 50% on the move; at 7% it collects first
+    speed = lambda out: math.hypot(*out[:2])
+    assert speed(good) > 1.5 * speed(fair) > 0.3
+    assert not drive(-5.5, True, MANY, hop=20, robot="6328")[4]      # 49%, but it has no turret: stopping is quicker
+
+
+def test_driver_leaves_the_stock_while_its_hub_is_inactive():
+    d = Driver()
+    assert drive(-5.5, False, MANY + PILE, driver=d)[4] == 0 and not d.clearing
+
+
+def test_driver_gives_up_on_a_ball_it_cannot_reach():
+    from frs_ai import driver as D
+    d, stuck, other = Driver(), [(-6.0, 0.5)], [(-5.0, 2.5)]
+    drive(-5.5, True, stuck + other, ticks=D.PATIENCE + 2, driver=d)
+    drive(-5.5, True, stuck + other, driver=d)
+    assert d.skip and d.goal == (-5.0, 2.5)                  # now after the other one
+    drive(-5.5, True, other, ticks=D.PAUSE, driver=d)
+    assert (-6.0, 0.5) not in [s[:2] for s in d.skip]        # and tries again later
+
+
+def test_driver_leaves_the_last_balls_that_will_not_come_out():
+    from frs_ai import driver as D
+    d = Driver()
+    assert drive(-5.94, True, PILE, hop=45, driver=d)[4]
+    assert drive(-5.94, True, PILE, hop=2, driver=d)[4]
+    out = drive(-5.94, True, PILE, hop=2, ticks=D.JAMMED + 2, driver=d)
+    assert not out[4] and math.hypot(*out[:2]) > 0.5         # off to fetch more
+
+
+def test_driver_collects_along_the_wall_but_not_inside_the_tower():
+    wall, tower = [(-8.0, 2.5 + .05 * i) for i in range(20)], [(-7.4, .1 + .02 * i) for i in range(20)]
+    assert math.hypot(*drive(-7.5, True, wall)[:2]) > 0.5
+    d = Driver()
+    drive(-5.5, True, tower + PILE, driver=d)
+    assert not d.clearing
+
+
+def test_driver_passes_fuel_home_while_its_hub_is_inactive():
+    for robot in ("254", "1690"):
+        out = drive(-1.0, False, PILE, hop=45, robot=robot)
+        assert out[4]                                        # Score outside the zone passes the fuel back
+        assert (math.hypot(*out[:2]) > 0.3) == (robot == "1690")             # only the turret keeps moving
+    assert not drive(-1.0, False, PILE, hop=10)[4]           # fill up first
+    assert not drive(-1.0, False, PILE, hop=45, clock=4.0)[4]                # the last load is for the hub
+    assert not drive(-1.0, True, PILE, hop=45)[4]
+
+
+def test_driver_plays_red_as_it_plays_blue():
+    for x, active, fuel, hop in ((-5.5, True, MANY + PILE, 20), (-1.0, False, PILE, 45), (-1.0, True, FEW + PILE, 10)):
+        blue = drive(x, active, fuel, hop=hop, robot="1690")
+        v = view()
+        me = v["robots"][0]
+        me.update(pos=[-x, 0, 0.0], vel=[0, 0, 0], hopperFuel=hop, hopperCapacity=50, alliance="red")
+        qx, qy, qz, qw = me["quat"]
+        me["quat"] = [qz, qw, -qx, -qy]                      # half a turn about the vertical
+        v["hubs"]["red"]["active"], v["clock"] = active, 20.0
+        v["fuel"].update(pos=[c for a, b in fuel for c in (-a, .075, -b)], where=[0] * len(fuel), count=len(fuel))
+        red = Driver(next(r for r in ALL if r["label"] == "1690")).act(v, me)
+        assert red == pytest.approx(blue, abs=1e-3)
+
+
+def test_driver_shoots_what_it_has_before_the_hub_closes():
+    assert not drive(-5.94, True, MANY, hop=20, clock=20.0)[4]
+    assert drive(-5.94, True, MANY, hop=20, clock=2.5)[4]
+
+
+def test_a_short_shift_still_allows_a_smaller_load():
+    from frs_ai.driver import rate
+    big = next(r for r in ALL if r["label"] == "2481")
+    trip = lambda left: rate(big, 2, 101, 150, 5.0, 5, 6, False, left)
+    assert trip(99) > trip(13) > trip(3) > 0
+    d = Driver(big)
+    drive(-5.5, True, [(-7.0, 2.0)] + PILE, clock=5.0, driver=d)
+    assert not d.clearing                                    # one ball is not worth the rest of the shift
+
+
+def test_driver_gets_out_from_beside_the_tower():
+    v = view()
+    v["robots"][0].update(pos=[-7.7, 0, 1.0], vel=[0, 0, 0], hopperFuel=34, hopperCapacity=38)
+    v["fuel"].update(pos=[c for a, b in PILE for c in (a, .075, b)], where=[0] * len(PILE), count=len(PILE))
+    d = Driver(next(r for r in ALL if r["label"] == "1360"))
+    out = d.act(v, v["robots"][0])
+    assert out[1] > 0.9 and abs(out[0]) < 0.1                # sideways, away from the tower
+    longest = 0
+    for _ in range(150):
+        d.act(v, v["robots"][0])
+        longest = max(longest, d.escape[0])
+    assert longest >= 24                                     # and harder when that does not help

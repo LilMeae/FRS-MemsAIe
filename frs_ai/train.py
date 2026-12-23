@@ -166,6 +166,8 @@ async def play(win, net, robot, seconds=175.0, driver=None, greedy=False, mode="
     tr = {k: [] for k in ("ego", "oth", "grid", "act", "logp", "val", "rew")}
     prev, score, oppo, al, t0, ticks = None, 0.0, 0.0, None, time.time(), 0
     shooting, fire_speed, fire_rough, special, presses, intake = False, [], [], live.Special(), 0, live.Intake()
+    if driver is not None:
+        driver.robot = robot
     seen, my_id, over, pace = Tracker(), None, False, Pace()
     try:
         while time.time() - t0 < seconds:
