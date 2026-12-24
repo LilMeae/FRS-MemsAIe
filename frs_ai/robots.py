@@ -5,7 +5,8 @@ from pathlib import Path
 
 ALL = json.loads((Path(__file__).parent / "robots.json").read_text(encoding="utf8"))
 BANNED = {"7415 B", "2056 V1", "341", "2910 V1"}     # excluded by request: no shooter, or a hopper of 1 to 16 balls
-POOL = [r for r in ALL if r["label"] not in BANNED]
+BENCHED = {"5460"}                      # left out of training for now, by request: it mostly aims. Can still be chosen by name
+POOL = [r for r in ALL if r["label"] not in BANNED | BENCHED]
 
 
 # What the robot special does, where it changes how to play. Measured in live matches; the game's own numbers

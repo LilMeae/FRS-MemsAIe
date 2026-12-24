@@ -7,7 +7,7 @@ from frs_ai import live
 from frs_ai.browser import Window
 from frs_ai.driver import Driver
 from frs_ai.model import EGO, KIND, OTHER, Policy
-from frs_ai.robots import ALL, BANNED, POOL, pick
+from frs_ai.robots import ALL, BANNED, BENCHED, POOL, pick
 from frs_ai.train import mirror, reward, shaped
 
 BOT = POOL[0]
@@ -70,9 +70,9 @@ def test_driver_outputs_are_valid():
 
 
 def test_random_robots_never_include_the_excluded_ones():
-    assert len(ALL) == 35 and len(POOL) == 31 and BANNED == {"7415 B", "2056 V1", "341", "2910 V1"}
+    assert len(ALL) == 35 and len(POOL) == 30 and BANNED == {"7415 B", "2056 V1", "341", "2910 V1"} and BENCHED == {"5460"}
     seen = {pick()["label"] for _ in range(3000)}
-    assert not seen & BANNED and len(seen) == 31
+    assert not seen & (BANNED | BENCHED) and len(seen) == 30
 
 
 def bot(som):
@@ -579,6 +579,45 @@ def test_driver_starts_shooting_just_before_its_hub_opens():
     shoots = lambda **k: Driver(robot("254")).act(v := full([(-5.9, 0.0)], **k), v["robots"][0])[4]
     assert shoots(active=False, clock=1.9) and shoots(phase="shift4", active=False, clock=0.5)
     assert not shoots(active=False, clock=2.5) and not shoots(phase="gap", active=False, clock=1.0)
+
+
+def raid(n, spread=1.0, clock=22.0, active=False, against=True, mates=(), at=(0.0, 1.5)):
+    """Does a 254 set out for the opponents' zone, with n balls there within `spread` metres and plenty in mid-field?"""
+    v = with_robots("254", *["254"] * (len(mates) + 1), pos=[at[0], 0, at[1]], hopperFuel=5)
+    for r, (x, hop) in zip(v["robots"][1:], [*mates, (6.0, 0)]):
+        r.update(alliance="blue", pos=[x, 0, 0.5], hopperFuel=hop)
+    v["robots"][-1]["alliance"] = "red" if against else "blue"
+    v["hubs"]["blue"]["active"], v["phase"], v["clock"] = active, "shift2", clock
+    side = math.ceil(n ** 0.5)
+    pile = [(6.3 + spread * (i % side / side - 0.5), 2.3 + spread * (i // side / side - 0.5)) for i in range(n)]
+    balls = pile + [(-1.0 + i % 10 / 5, -2.0 + i // 10 / 5) for i in range(100)]
+    v["fuel"].update(pos=[c for a, b in balls for c in (a, .075, b)], where=[0] * len(balls), count=len(balls))
+    d = Driver(robot("254"))
+    out = d.act(v, v["robots"][0])
+    assert not d.raiding or out[0] > 0
+    return d.raiding
+
+
+def test_driver_raids_a_tight_pile_in_the_opponents_zone():
+    assert raid(80) and not raid(75)
+    assert not raid(90, spread=6.0)                          # as many, but spread out
+    assert not raid(90, clock=10.0) and not raid(90, active=True) and not raid(90, against=False)
+
+
+def test_one_robot_raids_for_every_80_balls():
+    assert not raid(100, mates=[(2.0, 0)]) and raid(170, mates=[(2.0, 0)])
+    assert raid(100, mates=[(2.0, 70)]) and raid(100, mates=[(-5.0, 0)])       # one with no room, one farther off
+
+
+def test_our_active_time_goes_on_after_the_transition_when_theirs_closes_first():
+    def shoots(first):
+        v = full([(-0.5, 2.5)], phase="transition", clock=5.0)
+        v["robots"][0]["hopperFuel"], v["firstInactive"] = 25, first
+        v["fuel"].update(pos=[0.5, .075, 2.5] * 60, where=[0] * 60)
+        d = Driver(robot("254"))
+        d.act(v, v["robots"][0])
+        return d.firing
+    assert shoots("blue") and shoots(None) and not shoots("red")
 
 
 def test_driver_gets_out_from_beside_the_tower():

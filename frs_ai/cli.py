@@ -12,7 +12,7 @@ import webbrowser
 from pathlib import Path
 
 from .paths import REPLAYS, ROOT, RUNS, chrome
-from .robots import ALL, BANNED, POOL, pick
+from .robots import ALL, BANNED, BENCHED, POOL, pick
 
 LOCK_PORT = 9332                        # held while training runs; the system frees it even after a crash
 
@@ -38,8 +38,8 @@ def is_training(port=LOCK_PORT):
 
 
 def robot(label):
-    for r in POOL:
-        if r["label"].lower() == label.strip().lower():
+    for r in ALL:
+        if r["label"] not in BANNED and r["label"].lower() == label.strip().lower():
             return r
     raise argparse.ArgumentTypeError(f"no robot {label!r}; `frs-ai robots` lists them")
 
@@ -311,6 +311,7 @@ def cmd_robots(a):
     print(f"{'robot':10}{'speed':>7}{'fire/s':>8}{'capacity':>10}{'on the move':>13}  type")
     for r in POOL:
         print(f"{r['label']:10}{r['speed']:7.1f}{r['fire']:8.0f}{r['capacity']:10.0f}{r['shoot_on_move']:13.0%}  {kind(r)}")
+    print("Only when chosen by name:", ", ".join(sorted(BENCHED)))
     print("Never used:", ", ".join(sorted(BANNED)))
 
 

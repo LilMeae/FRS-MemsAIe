@@ -41,6 +41,13 @@ EARLY, SHIFT = 2.0, 25.0                # shots land this much later, so begin b
 TOWER = (-6.5, -1.0, 1.4)               # at our wall: where it begins, and from side to side, with room for a robot
 
 
+# Opponents score mostly from the stock they made in their own zone. During their shift, fetch a load of it if a tight pile
+# (3 x 3 metres) holds at least STOCK balls; one robot per that many. Only the tight part is worth it: leave once no pile
+# there holds LEFTOVER. Set out with at least SET_OUT seconds left, and give up with GIVE_UP. IN_REACH: how far out a pass
+# still reaches home.
+STOCK, LEFTOVER, SET_OUT, GIVE_UP, IN_REACH = 80, 30, 15.0, 8.0, 2.3
+
+
 def spot(x, z, mates=(), apart=APART):
     """The nearest place around the hub to stop and shoot from, if possible clear of these teammates."""
     away, side = math.hypot(x + S.HUB_X, z), math.atan2(z, -(x + S.HUB_X))
@@ -53,6 +60,19 @@ def spot(x, z, mates=(), apart=APART):
         if best is None or (taken, d) < best[0]:
             best = (taken, d), p
     return best[1]
+
+
+def round_tower(x, z, tx, tz):
+    """Where to steer for (tx, tz) without hitting our tower: line up in front of it, not across it."""
+    deep, aim_deep = x < TOWER[0], tx < TOWER[0]
+    across = min(z, tz) < TOWER[2] and max(z, tz) > TOWER[1]
+    if deep and TOWER[1] < z < TOWER[2]:                       # beside it, where a robot gets wedged: out sideways
+        return x, TOWER[1] - 0.3 if z < 0.2 else TOWER[2] + 0.3
+    if aim_deep and not deep and across and abs(z - tz) > 0.4:
+        return TOWER[0] + 0.4, tz
+    if deep and across and (not aim_deep or (z - 0.2) * (tz - 0.2) < 0) and abs(z - tz) > 0.4:
+        return TOWER[0] + 0.4, z
+    return tx, tz
 
 
 def pace(robot):
@@ -100,7 +120,7 @@ class Driver:
         self.firing, self.hist, self.escape, self.tries, self.free = False, [], (0, 0, 0, 0), 0, 0
         self.clearing, self.pause, self.had, self.dry = False, 0, 0, 0
         self.goal, self.vain, self.skip = None, 0, []          # the ball it is after, for how long, and those to leave
-        self.passing, self.stuck, self.sweeping = False, 0, False
+        self.passing, self.stuck, self.sweeping, self.raiding = False, 0, False, False
         self.since = 99                                        # decisions since the special was pressed
 
     def judge(self, f, crowd, ours, x, z, hop, cap, left):
@@ -144,23 +164,38 @@ class Driver:
         p = np.asarray(view["fuel"]["pos"], np.float32).reshape(-1, 3)
         w = np.asarray(view["fuel"]["where"])
         f = -side * p[(w <= 1) & (p[:, 1] < 0.2)][:, [0, 2]]
-        f = f[(f[:, 0] < 2.3) & (np.abs(f[:, 1]) < np.where(f[:, 0] < EDGE, 3.9, 3.6))
-              & ~((f[:, 0] < TOWER[0]) & (f[:, 1] > TOWER[1] + 0.3) & (f[:, 1] < TOWER[2] - 0.3))
-              & ~((np.abs(f[:, 0] + S.HUB_X) < 1.1) & (np.abs(f[:, 1]) < 2.9))]
+        stocking = not active and phase.startswith("shift") and clock > TRIP + cap / FILL
+        stock = f[f[:, 0] > -EDGE]                             # theirs
+        pile = int((np.abs(stock[:, None] - stock[None]).max(-1) < 1.5).sum(1).max()) if len(stock) else 0
+        toward = np.where(f[:, 0] < 0, 1, -1)                  # the field looks the same from both ends, turned round
+        f = f[(np.abs(f[:, 1]) < np.where(np.abs(f[:, 0]) > -EDGE, 3.9, 3.6))
+              & ~((toward * f[:, 0] < TOWER[0]) & (toward * f[:, 1] > TOWER[1] + 0.3) & (toward * f[:, 1] < TOWER[2] - 0.3))
+              & ~((np.abs(np.abs(f[:, 0]) - S.HUB_X) < 1.1) & (np.abs(f[:, 1]) < 2.9))]
         self.skip = [(gx, gz, n - 1) for gx, gz, n in self.skip if n > 1]
         for gx, gz, _ in self.skip:
             f = f[np.hypot(f[:, 0] - gx, f[:, 1] - gz) > 0.4]
+        theirs = f[:, 0] > -EDGE
+        others = [r for r in view.get("robots", ()) if r["id"] != me["id"]]
+        nearer = sum(-side * r["pos"][0] > x for r in others                       # teammates who are free to go first
+                     if r["alliance"] == me["alliance"] and (r["hopperFuel"] or 0) < 0.75 * (r["hopperCapacity"] or 47))
+        self.raiding = bool(theirs.any() and not active and not self.passing and phase.startswith("shift") and hop < 0.75 * cap
+                            and any(r["alliance"] != me["alliance"] for r in others)
+                            and (clock > GIVE_UP and pile >= LEFTOVER if self.raiding else
+                                 clock > SET_OUT and pile // STOCK > nearer))
+        f = f[theirs if self.raiding else f[:, 0] < IN_REACH]
         apart = np.abs(f[:, None] - f[None]).max(-1)
 
         ours, at_home = f[:, 0] < EDGE, x < EDGE
-        left = clock + (SHIFT if early else 30 if phase == "shift4" else 0)      # the hub stays active into the endgame
+        # Our hub stays active into the endgame, and from the transition into the first shift if theirs is the one to close.
+        ours_first = phase == "transition" and view.get("firstInactive") not in (None, me["alliance"])
+        left = clock + (SHIFT if early or ours_first else 30 if phase == "shift4" else 0)
         home_in = math.dist(place, (x, z)) / (CRUISE * self.robot["speed"]) * (1 if at_home else DETOUR)
         last_call = left < home_in + SETTLE + hop / max(1.0, self.robot["fire"]) + 1    # shoot now or keep them
         self.pause = max(0, self.pause - 1)
         self.clearing = (active and not full and
                          self.judge(f, (apart < 1.5).sum(1), ours, x, z, hop, cap, left))
-        stocking = not active and phase.startswith("shift") and clock > TRIP + cap / FILL
-        self.passing = stocking and not at_home and not self.pause and hop > 0 and (self.passing or hop >= 0.75 * cap)
+        loaded = stocking and not at_home and not self.pause and hop > 0 and (self.passing or hop >= 0.75 * cap)
+        self.passing = loaded and x < IN_REACH
         self.stuck = self.stuck + 1 if self.passing and hop >= self.had else 0
         if self.stuck > PATIENCE:                              # cannot pass from here: drive on and try again later
             self.stuck, self.pause, self.passing = 0, PAUSE // 2, False
@@ -179,10 +214,15 @@ class Driver:
         home = self.firing or (full and hop >= 1 and not sweep and not stocking)
         if home or len(f) == 0:
             tx, tz = place
+        elif loaded and not self.passing:                      # out of their zone first, to where a pass reaches home
+            tx, tz = IN_REACH - 1, z
         else:
             d = np.hypot(f[:, 0] - x, f[:, 1] - z)
             near = (apart < 0.5).sum(1)
             cross = (f[:, 0] < -S.HUB_X) != (x < -S.HUB_X)
+            if self.raiding:                                   # the tightest pile, wherever it lies
+                crowd = (apart < 1.5).sum(1)
+                near = near * (crowd >= 0.8 * crowd.max())
             tx, tz = f[np.argmax(near / (d + 1.0 + 2.5 * cross))].tolist()
             if self.goal and math.dist(self.goal, (tx, tz)) < 0.3:
                 self.vain += 1
@@ -190,26 +230,22 @@ class Driver:
                     self.skip.append((tx, tz, PAUSE))
             else:
                 self.goal, self.vain = (tx, tz), 0
-        # Around the tower: line up in front of it, not across it.
-        deep, aim_deep = x < TOWER[0], tx < TOWER[0]
-        across = min(z, tz) < TOWER[2] and max(z, tz) > TOWER[1]
-        if deep and TOWER[1] < z < TOWER[2]:                   # beside it, where a robot gets wedged: out sideways
-            tx, tz = x, TOWER[1] - 0.3 if z < 0.2 else TOWER[2] + 0.3
-        elif aim_deep and not deep and across and abs(z - tz) > 0.4:
-            tx = TOWER[0] + 0.4
-        elif deep and across and (not aim_deep or (z - 0.2) * (tz - 0.2) < 0) and abs(z - tz) > 0.4:
-            tx, tz = TOWER[0] + 0.4, z
+        if x < 0:
+            tx, tz = round_tower(x, z, tx, tz)
+        else:                                                  # theirs, on a raid
+            tx, tz = (-q for q in round_tower(-x, -z, -tx, -tz))
         there = math.hypot(tx - x, tz - z) < 0.6
-        # Cross the hub line through the lane beside it.
-        off, way = x + S.HUB_X, min(LANES, key=lambda w: abs(abs(z) - w))
+        # Cross a hub line through the lane beside the hub: ours, or on a raid theirs.
+        hub = -S.HUB_X if x < 0 else S.HUB_X
+        off, way = x - hub, min(LANES, key=lambda w: abs(abs(z) - w))
         if abs(off) < BESIDE and (way == LANES[1] or abs(abs(z) - way) > 0.45):
             if abs(abs(z) - way) > 0.45:                       # against the hub or the wall between the lanes: straight back out
-                tx, tz = -S.HUB_X + math.copysign(BESIDE + 0.4, off), z
+                tx, tz = hub + math.copysign(BESIDE + 0.4, off), z
             else:                                              # in the narrow lane: along it, and turn only once past the wall
-                tx, tz = -S.HUB_X + math.copysign(BESIDE + 0.4, tx + S.HUB_X), math.copysign(way, z)
-        elif (x < -S.HUB_X) != (tx < -S.HUB_X) and abs(x + S.HUB_X) < 2.6:
+                tx, tz = hub + math.copysign(BESIDE + 0.4, tx - hub), math.copysign(way, z)
+        elif (x < hub) != (tx < hub) and abs(off) < 2.6:
             lane = 1.55 if z >= 0 else -1.55
-            tx, tz = (x, lane) if abs(z - lane) > 0.35 and abs(x + S.HUB_X) > 1.1 else (tx, lane)
+            tx, tz = (x, lane) if abs(z - lane) > 0.35 and abs(off) > 1.1 else (tx, lane)
 
         dx, dz = tx - x, tz - z
         dist = max(1e-3, math.hypot(dx, dz))
