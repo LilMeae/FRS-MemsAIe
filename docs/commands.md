@@ -53,7 +53,7 @@ A room match counts once for every bot in it. Matches from before this feature h
 
 ## stop
 
-Asks training to finish its current matches (up to 3 minutes), save and exit, and waits until it has. This works during demonstrations too; the next `train` records the rounds that are left. Run it in the folder training was started from. The bot windows stay open; close them if you like. Ctrl+C in the training window stops at once and loses only the matches being played. Closing every bot window also ends training; if only some are closed, they are reopened.
+Asks training to finish its current matches (up to 3 minutes), save and exit, and waits until it has. This works during demonstrations too; the next `train` records the rounds that are left. While a new model is learning from recordings, which takes minutes and plays no matches, it stops within seconds; the next `train` (without `--imitate`) does that learning again. Run it in the folder training was started from. The bot windows stay open; close them if you like. Ctrl+C in the training window stops at once and loses only the matches being played. Closing every bot window also ends training; if only some are closed, they are reopened.
 
 ## wipe
 

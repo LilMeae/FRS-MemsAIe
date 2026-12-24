@@ -88,7 +88,7 @@ def test_new_models_learn_from_the_right_demonstrations(monkeypatch, tmp_path):
                  "grid": torch.zeros(200, 2, 16, 32, dtype=torch.uint8), "points_only": torch.tensor(True)},
                 {"robot": "254", "alliance": "blue", "score": 1.0, "hz": 9})
 
-    def imitate(net, demos, people=()):
+    def imitate(net, demos, people=(), tick=None):
         kinds = {bool(d["rew"][0]) for d in demos}
         copied["unified" if True in kinds else "solo"] = kinds
         return {}
@@ -128,6 +128,62 @@ def test_new_models_learn_from_the_right_demonstrations(monkeypatch, tmp_path):
     asyncio.run(train.main(args))
     assert calls.count(("singleplayer", True)) == 6 and calls.count(("private_room", True)) == 6 and len(copied) == 2
     assert not list(tmp_path.glob("*.part"))
+
+
+@pytest.mark.parametrize("how", ["stop", "closed", "ctrl+c"])
+def test_training_can_end_while_a_model_is_learning(how, monkeypatch, tmp_path):
+    """That takes minutes. Nothing half-learned is saved, and the next start learns before it plays."""
+    import asyncio
+    import time
+    import torch
+    from frs_ai import train
+
+    wins, learning, played = [], [], []
+
+    class Win:
+        def __init__(self, pw, index): self.index, self.gpu, self.closed = index, "test", False; wins.append(self)
+        async def connect(self): return self
+
+    async def play(w, *x, **k):
+        played.append(w.index)
+
+    def imitate(net, demos, people=(), tick=None):
+        learning.append(len(demos))
+        for _ in range(500):                                 # up to 10 seconds
+            if len(learning) == 1 and tick:
+                tick(0.5)
+                time.sleep(0.02)
+        return {}
+    for name, value in (("Window", Win), ("play", play), ("imitate", imitate), ("teach_still", lambda *x: {}), ("RUNS", tmp_path), ("by_people", lambda *x: ([], []))):
+        monkeypatch.setattr(train, name, value)
+    L = train.Learner("solo")
+    L.st["lessons"] = train.LESSONS - 1
+    L.save()
+    lesson = {"rew": torch.zeros(200), "ego": torch.zeros(200, EGO), "act": torch.zeros(200, train.live.S.ACT_DIM), "oth": torch.zeros(200, 5, OTHER), "score": torch.tensor(1.0),
+              "sides": torch.tensor(True), "grid": torch.zeros(200, 2, 16, 32, dtype=torch.uint8), "lesson": torch.tensor(train.LESSONS - 1)}
+    torch.save([lesson], tmp_path / "demos.pt")
+    before = (tmp_path / "solo.pt").read_bytes()
+    args = cli.parser().parse_args(["train", "--windows", "2", "--rounds", "0", "--mode", "solo"])
+
+    async def interrupted():
+        job = asyncio.create_task(train.main(args))
+        while not learning:
+            await asyncio.sleep(0.01)
+        if how == "stop":
+            (tmp_path / "STOP").touch()
+        elif how == "closed":
+            for w in wins:
+                w.closed = True
+        else:
+            job.cancel()                                     # what asyncio.run does on Ctrl+C
+        await asyncio.wait([job])
+        assert job.cancelled() == (how == "ctrl+c")
+    began = time.time()
+    asyncio.run(interrupted())
+    assert time.time() - began < 5 and (tmp_path / "solo.pt").read_bytes() == before
+    (tmp_path / "STOP").unlink(missing_ok=True)
+    asyncio.run(train.main(args))
+    assert learning == [1, 1] and not played and train.Learner("solo").st["lessons"] == train.LESSONS
 
 
 def test_stop_waits_for_the_end_and_notices_another_copy(monkeypatch, tmp_path, capsys):

@@ -149,7 +149,7 @@ def cmd_stop(a):
         print(f"Asked, but the training that is running was not started from {ROOT}, or it is an older version.\n"
               "If it does not end within 5 minutes, use `frs-ai stop` in the folder it was started from, or Ctrl+C in its terminal.")
         return
-    print("Training will finish its current matches (up to 3 minutes), save, and exit. Waiting for that;\n"
+    print("Training will finish its current matches (up to 3 minutes; seconds if a model is learning), save, and exit. Waiting for that;\n"
           "Ctrl+C here only stops the waiting.", flush=True)
     try:
         while is_training():

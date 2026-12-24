@@ -9,6 +9,7 @@ import asyncio
 import json
 import math
 import os
+import threading
 import time
 from pathlib import Path
 
@@ -305,12 +306,17 @@ def about_special(D, R):
     return D, R, i
 
 
-def imitate(net, demos, epochs=30, people=()):
+class Stopped(Exception):
+    """Training was asked to end while a model was learning."""
+
+
+def imitate(net, demos, epochs=30, people=(), tick=lambda share: None):
     """Copy the choices in the recordings, and teach the critic what they led to.
 
     People play much better than the hand-written driver but there are fewer of their matches, so
     those are repeated until they make up PEOPLE of the lessons.
     Stopping where it predicts unseen matches best (after 2 to 4 passes) made it play far worse: it wavers between choices.
+    `tick` hears often how far this is, from 0 to 1, and may raise Stopped.
     """
     sure = [d.get("sure", torch.ones(len(d["act"]), dtype=torch.bool)) for d in (*demos, *people)]
     n, demos = int(sum(s.sum() for s in sure[:len(demos)])), [*demos, *people]
@@ -333,15 +339,18 @@ def imitate(net, demos, epochs=30, people=()):
         out, v = net(D["ego"][i], D["oth"][i], D["grid"][i])
         return ((torch.tanh(out[:, :3]) - D["act"][i, :3]) ** 2).mean() + bce(out[:, 3:], D["act"][i, 3:]) \
             + 0.1 * torch.nn.functional.smooth_l1_loss(v, R[i])
-    for _ in range(epochs):
-        for mb in train[torch.randperm(len(train), device=DEV)].split(512):
+    steps = -(-len(train) // 512)
+    for e in range(epochs):
+        for s, mb in enumerate(train[torch.randperm(len(train), device=DEV)].split(512)):
+            if s % 100 == 0:
+                tick((e + s / steps) / epochs)
             opt.zero_grad(); loss(mb).backward(); opt.step()
     with torch.no_grad():
         if not D["act"][:, live.S.STOW].any():               # the driver never pulls the intake in; recorded people may
             net.pi.weight[live.S.STOW].zero_()
             net.pi.bias[live.S.STOW] = live.S.RARELY
         net.log_std.fill_(-1.2)                              # explore gently around what it copied
-        return {"samples": n, "train_loss": round(loss(train[:4096]).item(), 4), "test_loss": round(loss(test).item(), 4)}
+        return {"samples": n, "train_loss": round(loss(train[:4096]).item(), 4), "test_loss": round(sum(loss(i).item() * len(i) for i in test.split(4096)) / len(test), 4)}
 
 
 def stack(trs):
@@ -366,7 +375,8 @@ def teach_still(net, demos, people=(), steps=400):
     In recordings a robot standing still is already at rest. Learned as it is, that becomes "press it once
     stopped", which a robot shaken by exploring never is. So each match is also shown with some drift added.
     """
-    h, y, w = [], [], []
+    y, w, at = [], [], 0
+    h = torch.empty(3 * sum(len(t["act"]) for t in (*demos, *people)), net.hidden, device=DEV)     # close to 1 GB, so there is only one
     for part, share in ((demos, 1 - PEOPLE if people else 1.0), (people, PEOPLE if demos else 1.0)):
         n = sum(len(t["act"]) for t in part)
         for t in part:
@@ -374,11 +384,12 @@ def teach_still(net, demos, people=(), steps=400):
                 ego = t["ego"].clone()
                 ego[:, 4:6] += drift * torch.randn(len(ego), 2)
                 with torch.no_grad():
-                    h.append(net.hidden_state(ego.to(DEV), t["oth"].to(DEV), t["grid"].to(DEV)))
+                    h[at:at + len(ego)] = net.hidden_state(ego.to(DEV), t["oth"].to(DEV), t["grid"].to(DEV))
+                at += len(ego)
                 y.append(t["act"][:, live.S.STILL].to(DEV)); w.append(torch.full((len(ego),), share / n / 3, device=DEV))
-    h, y, w = torch.cat(h), torch.cat(y), torch.cat(w)
+    y, w = torch.cat(y), torch.cat(w)
     mid, spread = h.mean(0), h.std(0) + 1e-3                 # evened out, so that it learns quickly
-    x = (h - mid) / spread
+    x = h.sub_(mid).div_(spread)
     row, bias = torch.zeros(x.shape[1], device=DEV, requires_grad=True), torch.zeros((), device=DEV, requires_grad=True)
     opt = torch.optim.Adam([row, bias], lr=0.02)
     for _ in range(steps):
@@ -594,6 +605,8 @@ async def main(a):
                 say({"model": L.name, "learned_to_stand_still": teach_still(L.net, shown, theirs)})
                 L.save()
 
+        halt = threading.Event()
+
         def learn(L):
             """A new network that copies every recording for this model."""
             demos, theirs, usual = [], [], {}
@@ -609,8 +622,34 @@ async def main(a):
                     remember(usual, *recorded(t))
                 theirs += [rescale(t, usual, recorded(t)[0]) for t in part]
             L.net.load_state_dict(Policy().state_dict())
-            say({"model": L.name, "imitation": imitate(L.net, demos, people=theirs), "learned_to_stand_still": teach_still(L.net, demos, theirs)})
-            L.save()
+            began, told = time.time(), [0]
+
+            def tick(share):
+                if halt.is_set() or (RUNS / "STOP").exists() or all(w.closed for w in wins):
+                    raise Stopped
+                if share * 10 >= told[0] + 1:                # to the terminal only
+                    told[0] = int(share * 10)
+                    print(f"  {L.name}: learned {share:.0%}, about {(time.time() - began) * (1 - share) / share / 60:.1f} minutes left", flush=True)
+            say({"model": L.name, "learning_from": len(demos) + len(theirs), "note": "no matches are played meanwhile"})
+            try:
+                say({"model": L.name, "imitation": imitate(L.net, demos, people=theirs, tick=tick), "learned_to_stand_still": teach_still(L.net, demos, theirs)})
+                L.save()
+            finally:
+                if DEV.type == "cuda":
+                    torch.cuda.empty_cache()                 # the game windows need that memory too
+
+        async def learned(L):
+            """Learn beside the event loop, so that Ctrl+C and closed windows are noticed. False if it was cut short."""
+            try:
+                await asyncio.to_thread(learn, L)
+                return True
+            except Stopped:                                  # nothing is saved; the next start learns from the same recordings
+                if not stopping():
+                    await windows_ready(wins)
+                return False
+            except asyncio.CancelledError:                   # Ctrl+C
+                halt.set()
+                raise
 
         for L, saved, file in ((solo, solo_demos, "demos.pt"), (uni, room_demos, "room_demos.pt")):
             if ("solo" if L is solo else "unified") not in kinds or L.loaded:
@@ -644,13 +683,19 @@ async def main(a):
             part.unlink(missing_ok=True)
             if stopping():                                   # the next start copies the recordings
                 return
-            learn(L)
+            if not await learned(L):
+                return
 
         # Copying alone leaves a model lost as soon as it gets somewhere the driver never goes, such as against a wall.
         # So it plays, the driver notes what it would have done instead, and the model starts over with those notes added.
         for L, saved, file in ((solo, solo_demos, "demos.pt"), (uni, room_demos, "room_demos.pt")):
             if ("solo" if L is solo else "unified") not in kinds:
                 continue
+            have = max([int(t["lesson"]) + 1 for t in saved if "lesson" in t], default=0)
+            if have > L.st["lessons"]:                       # stopped before it had learned from the last ones
+                L.st["lessons"] = have
+                if not await learned(L):
+                    return
             for k in range(L.st["lessons"], LESSONS):
                 if stopping() or not await windows_ready(wins):
                     return
@@ -670,7 +715,8 @@ async def main(a):
                 saved += [{**corrected(t), "lesson": torch.tensor(k)} for t, _ in got]
                 save(RUNS / file, saved)
                 L.st["lessons"] = k + 1
-                learn(L)
+                if not await learned(L):
+                    return
 
         r, waiting = 0, []                                   # waiting: solo matches from room rounds, for the solo model's next update
         while a.rounds < 0 or r < a.rounds:
