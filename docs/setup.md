@@ -37,7 +37,7 @@ frs-ai check
 
 ## Copying a trained model to another computer
 
-Models are not in the repository. Copy `runs/solo.pt`, `runs/solo_best.pt` and `runs/unified.pt` into `runs/` on the other computer, or attach them to a GitHub release. `play` and `join` need nothing else, and `train` continues from them. Add `runs/demos.pt` and `runs/room_demos.pt` if you want `train --imitate` there.
+Models are not in the repository. Copy `runs/solo.pt`, `runs/solo_best.pt` and `runs/unified.pt` into `runs/` on the other computer, or attach them to a GitHub release. `play` and `join` need nothing else, and `train` continues from them.
 
 ## The bots' Chrome windows
 

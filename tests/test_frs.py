@@ -6,7 +6,7 @@ import torch
 from frs_ai import live
 from frs_ai.browser import Window
 from frs_ai.driver import Driver
-from frs_ai.model import EGO, OTHER, Policy
+from frs_ai.model import EGO, KIND, OTHER, Policy
 from frs_ai.robots import ALL, BANNED, POOL, pick
 from frs_ai.train import mirror, reward, shaped
 
@@ -116,7 +116,7 @@ def test_pulling_the_intake_in():
     x.see(False, True)
     assert not x.inside
     a, b = (live.view_to_obs(view(), 0, BOT, stowed=s)[0] for s in (False, True))
-    assert (a != b).sum() == 1 and b[0, -4] == 1 and a.shape[1] == EGO
+    assert (a != b).sum() == 1 and b[0, -4 - live.S.ACT_DIM] == 1 and a.shape[1] == EGO
 
 
 def test_scoring_is_zero_sum():
@@ -150,10 +150,10 @@ def test_moving_fuel_home_pays_and_a_pass_costs_little():
 
 
 def test_pay_for_fuel_cannot_be_farmed():
-    from frs_ai.train import returns
+    from frs_ai.train import GAMMA
     still = match([5] * 60, [3] * 60, end=True)
     busy = match([5] + [0, 10, 3] * 19 + [0, 20], [3] + [10, 0, 7] * 19 + [2, 12], end=True)
-    a, b = (float(returns({"rew": shaped(m)})[0]) for m in (still, busy))
+    a, b = (sum(GAMMA ** t * float(r) for t, r in enumerate(shaped(m))) for m in (still, busy))
     assert abs(a - b) < 1e-4                                 # the same in total, whatever was done with the fuel
 
 
@@ -258,6 +258,7 @@ def test_older_models_play_the_same_after_the_upgrade(version):
     n, robot = M.OLD_STATS if version == "before types" else M.STATS, POOL[5]
     net, cut = M.Policy().eval(), M.STATE + n
     old = {k: v.clone() for k, v in net.state_dict().items()}
+    del old["follows"]
     w = old["ego.0.weight"]
     old["ego.0.weight"] = torch.cat([w[:, :cut], w[:, M.STATE + M.STATS:M.STATE + M.STATS + 1]], 1)
     old["other.0.weight"] = old["other.0.weight"][:, :11]
@@ -270,7 +271,7 @@ def test_older_models_play_the_same_after_the_upgrade(version):
     up = M.upgrade_net(old)
     net.load_state_dict(up)
     assert torch.allclose(net.ego[0](now), want[0], atol=1e-5) and torch.allclose(net.other[0](others), want[1], atol=1e-5)
-    assert M.upgrade_ego(now) is now and M.upgrade_net(up) is up
+    assert M.upgrade_ego(now) is now and M.upgrade_net(up) is up and not up["follows"]
 
 
 def test_weak_and_strong_robots_teach_equally():
@@ -407,26 +408,6 @@ def test_recordings_say_when_the_robot_stood_still():
     now = with_still(act)
     assert now[:, 8].tolist() == [1, 0, 0] and now.shape == (3, 10) and with_still(now) is now
     assert torch.equal(with_still(torch.cat([act, torch.ones(3, 1)], 1))[:, 7], torch.ones(3))     # the special is kept
-
-
-def test_an_older_model_learns_to_stand_still_and_changes_in_nothing_else():
-    from frs_ai import field as S
-    from frs_ai.model import upgrade_net
-    from frs_ai.train import DEV, teach_still
-    net = Policy()
-    old = {k: (v[:S.STILL] if k.startswith("pi.") else v).clone() for k, v in net.state_dict().items()}
-    net.load_state_dict(upgrade_net(old))
-    m = match([10.0] * 400)
-    m["ego"] = torch.randn(400, EGO)
-    m["act"] = torch.zeros(400, S.ACT_DIM)
-    m["act"][:, S.STILL] = (m["ego"][:, 0] > 0).float()
-    obs = m["ego"], m["oth"], m["grid"]
-    before, v0 = net(*obs)
-    assert (before[:, S.STILL] == -8).all()                  # never pressed until taught
-    assert teach_still(net.to(DEV), [m])["right"] > 0.9
-    after, v1 = net.cpu()(*obs)
-    assert torch.allclose(before[:, :S.STILL], after[:, :S.STILL], atol=1e-5) and torch.allclose(v0, v1, atol=1e-5)
-    assert (((after[:, S.STILL] > 0) == (m["act"][:, S.STILL] > .5)).float().mean()) > 0.9
 
 
 def drive(x, active, fuel, hop=5, ticks=1, driver=None, robot="254", clock=20.0, cap=50):
@@ -577,7 +558,7 @@ def test_an_extendable_hopper_counts_as_small_until_the_special_extends_it():
     v["robots"][1]["hopperFuel"] = 60                        # an opponent holding this much must have extended his
     ego, oth, _ = live.view_to_obs(v, 0, me, s.see(v, 0))
     assert [r["hopperCapacity"] for r in v["robots"]] == [55, 67, 72] and [r["special"] for r in v["robots"]] == [False, True, False]
-    assert ego[0, 6] == 1 and ego[0, 8] == 1 and ego[0, -3:].tolist() == [1, 0, 0]
+    assert ego[0, 6] == 1 and ego[0, 8] == 1 and ego[0, KIND:KIND + 3].tolist() == [1, 0, 0]
     assert sorted(o[-4:].tolist() for o in oth[0] if o[0]) == [[0, 0, 0, 0], [1, 1, 0, 0]]
     s.press(True)
     v = with_robots("1678", hopperFuel=55)
@@ -629,11 +610,11 @@ def test_raising_the_blocker_lets_go_of_the_intake():
 def test_older_recordings_get_the_real_hopper_size():
     from frs_ai import model as M
     from frs_ai.robots import features
-    ego, act = torch.zeros(6, M.EGO - M.KINDS), torch.zeros(6, 10)
+    ego, act = torch.zeros(6, M.KIND), torch.zeros(6, 10)
     ego[:, M.STATE:M.SPECIAL] = torch.tensor(features(robot("498")))
     ego[:, 7] = torch.tensor([0, 10, 21, 42, 42, 30.]) / 50
     now = M.real_hopper(M.upgrade_ego(ego), act)
-    assert torch.allclose(now[:, 6] * 42, ego[:, 7] * 50) and now[3, 8] == 1 and now[0, -3:].tolist() == [1, 0, 0]
+    assert torch.allclose(now[:, 6] * 42, ego[:, 7] * 50) and now[3, 8] == 1 and now[0, M.KIND:M.KIND + 3].tolist() == [1, 0, 0]
     ego[4, 7] = 60 / 50                                      # more than fits when folded: it was extended
     now = M.real_hopper(M.upgrade_ego(ego), act)
     assert now[:, M.SPECIAL].all() and now[4, 6] == pytest.approx(60 / 67) and torch.equal(M.real_hopper(now, act), now)
@@ -650,22 +631,35 @@ def test_missed_presses_are_corrected_by_the_load():
     assert now[:, M.SPECIAL].tolist() == [0, 0, 1, 1, 0, 0] and torch.equal(M.real_hopper(now, act), now)
 
 
-def test_lessons_about_the_special():
-    from frs_ai import model as M
-    from frs_ai import train
-    from frs_ai.robots import features, special_kind
-    ego = torch.zeros(60, M.EGO)
-    for i, l in enumerate(("1678", "5000", "254")):
-        ego[20 * i:20 * i + 20, M.STATE:M.SPECIAL] = torch.tensor(features(robot(l)))
-        ego[20 * i:20 * i + 20, -M.KINDS:] = torch.tensor(special_kind(robot(l)))
-    ego[:20, M.SPECIAL], ego[:, 7], act = 1, 1.2, torch.zeros(60, 10)
-    act[25, 7] = 1
-    D, R, again = train.about_special({"ego": ego, "act": act}, torch.arange(60.))
-    assert again.tolist() == [0, 10] and R[60:].tolist() == [0, 10]
-    assert D["act"][:20, 7].max() < .01 and D["act"][60:, 7].min() == 1 and D["ego"][60:, 6].tolist() == [1, 1]
-    assert torch.equal(D["act"][20:40, 7], act[20:40, 7]) and torch.allclose(D["act"][40:60, 7], torch.tensor(.01))
-    old = {"ego": ego[20:40], "oth": torch.zeros(20, 5, M.OTHER), "act": act[20:40], "score": torch.tensor(5.)}
-    assert not train.tells_side(old) and train.tells_side({**old, "sides": torch.tensor(True)})
+def test_a_new_model_plays_exactly_like_the_driver():
+    """On both alliances, at any point of its warm-up; exploring stays close to it."""
+    from frs_ai.robots import POOL
+    from frs_ai.train import DEV, LR, ppo
+    torch.manual_seed(0)
+    net, seen = Policy(), []
+    for i, v in enumerate((view(), view(), with_robots("1678", pos=[-6.0, 0, 2.0]))):
+        me = v["robots"][0]
+        v["robots"][0]["special"] = False
+        r = next(r for r in ALL if r["team"] == me["team"])
+        says = Driver(r).advise(v, me)
+        obs = live.view_to_obs(v, 0, r, advice=says)
+        a = net.act(*obs, greedy=True)[0][0]
+        assert torch.allclose(a[:3], torch.tensor(says[:3]).clamp(-.97, .97), atol=1e-4) and a[3:].tolist() == says[3:]
+        assert sum(torch.allclose(net.act(*obs)[0][0, 3:], a[3:]) for _ in range(100)) > 85
+        seen.append(obs)
+    x = [torch.cat([o[k] for o in seen] * 100) for k in range(3)]
+    with torch.no_grad():
+        a, lp, val = net.act(*x)
+    tr = {"ego": x[0], "oth": x[1], "grid": x[2], "act": a, "logp": lp, "val": val, "rew": torch.rand(300)}
+    net.to(DEV)
+    here = [o.to(DEV) for o in x]
+    before = net(*here)
+    opt = torch.optim.Adam(net.parameters(), lr=LR)
+    ppo(net, opt, [tr], critic_only=True)
+    after = net(*here)
+    assert torch.equal(before[0], after[0]) and not torch.allclose(before[1], after[1])
+    ppo(net, opt, [tr])
+    assert not torch.equal(net(*here)[0], after[0])
 
 
 def test_driver_leaves_the_walls_beside_the_hub():

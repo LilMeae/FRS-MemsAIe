@@ -8,7 +8,6 @@ Start with `.\frs-ai check` and `.\frs-ai status`.
 | "Not set up yet" | Run `setup.ps1`. If you used `-Venv`, set `FRS_VENV` to the same path |
 | `WinError 206` or a DLL fails to load | The Python environment's path is too long. Run `setup.ps1 -Venv C:\frs-env` |
 | Chrome not found | Set `FRS_CHROME` to the full path of `chrome.exe` |
-| No matches are played for minutes | A new model is learning from the recordings, up to about 10 minutes at a time. The training window shows how far it is |
 | "Training is already running" | Use `.\frs-ai stop` and wait for it to finish. If it crashed, the lock frees itself |
 | "frsim.com served its automated-access block page" | The site refused the bots. Contact its developers; do not try to get around it |
 | "menu never appeared" | Check your connection and whether the site opens in the bot's window |

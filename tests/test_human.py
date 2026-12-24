@@ -112,6 +112,7 @@ def test_a_replay_becomes_one_match_per_robot_without_names(tmp_path):
     assert not human.load(room=False) and len(human.load(label="1690")) == 1
     net = Policy()                                           # the same shapes as the AI's own matches
     assert net(a["ego"][:4], a["oth"][:4], a["grid"][:4])[0].shape[0] == 4 and len(a["rew"]) == len(a["act"]) == 689
+    assert a["ego"][:, -train.live.S.ACT_DIM + 3].all()       # what the driver would have done is kept with it
 
 
 def test_idle_short_and_other_drivers_are_left_out(tmp_path):
@@ -166,36 +167,6 @@ def test_recording_a_person(monkeypatch, mode, field, end, says):
     assert abs(steps[0][1][1] - 0.006) < 1e-6                # look 5 saw the start; look 6 brings the inputs made after it
     assert says in human.judge(steps, me, m, f)
     assert len(human.load()) == (says == "Saved")
-
-
-def batch(n, push):
-    return {"ego": torch.randn(n, EGO), "oth": torch.zeros(n, 5, train.OTHER), "grid": torch.zeros(n, 2, 16, 32, dtype=torch.uint8),
-            "act": torch.tensor([[push, 0, 0, 1, 0, 0, 0, 0, 0, 0.0]]).repeat(n, 1), "rew": torch.zeros(n)}
-
-
-def test_people_outweigh_the_simple_driver():
-    torch.manual_seed(0)
-    net = Policy().to(train.DEV)
-    train.imitate(net, [batch(2000, -0.8)], epochs=6, people=[batch(400, 0.8)])
-    x = batch(200, 0)
-    out = torch.tanh(net(*(x[k].to(train.DEV) for k in ("ego", "oth", "grid")))[0][:, 0]).mean()
-    assert out > 0.1                                         # 0.14 to 0.30 depending on the seed; it would be below zero if they did not
-
-
-def test_training_is_pulled_towards_people_but_not_about_the_special():
-    torch.manual_seed(0)
-    net = Policy().to(train.DEV)
-    people = train.stack([batch(500, 0.8)])
-    before = train.unlike(net, people).item()
-    x = batch(300, 0)
-    with torch.no_grad():
-        a, lp, v = net.act(*(x[k].to(train.DEV) for k in ("ego", "oth", "grid")))
-    tr = {**x, "act": a.cpu(), "logp": lp.cpu(), "val": v.cpu()}
-    train.ppo(net, torch.optim.Adam(net.parameters(), lr=1e-4), [tr], people=people, pull=1.0)
-    assert train.unlike(net, people).item() < before
-    net.zero_grad()
-    train.unlike(net, people).backward()
-    assert net.pi.weight.grad[7].abs().sum() == 0 and train.stack([]) is None
 
 
 def test_wiping_keeps_matches_by_people(monkeypatch, tmp_path):

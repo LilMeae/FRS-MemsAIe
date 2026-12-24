@@ -7,14 +7,14 @@ Chrome window on frsim.com
 live.py + model.py   state -> observation -> network -> action    (10 times a second)
    |  browser.py puts the action into the game's own input
    v
-train.py             a round of matches -> rewards -> PPO update -> next round
+train.py             three rounds of matches -> rewards -> PPO update -> next round
 ```
 
 ## What it sees
 
 The network always sees the field as the blue alliance; red robots get a view rotated by 180 degrees.
 
-- **Itself (57 numbers):** position, heading, speed, fuel held, direction to the hub, which hubs are active, score difference, clock and match phase; its robot's stats and type (turret or dumper, shooting direction, height, lanes, feeding range, climb level); whether its special is on; what it is doing, its shooter, and how much it has scored and passed; whether its intake is pulled in; what its special does
+- **Itself (67 numbers):** position, heading, speed, fuel held, direction to the hub, which hubs are active, score difference, clock and match phase; its robot's stats and type (turret or dumper, shooting direction, height, lanes, feeding range, climb level); whether its special is on; what it is doing, its shooter, and how much it has scored and passed; whether its intake is pulled in; what its special does; and what the hand-written driver would do now
 - **Every other robot (50 numbers each), teammate or opponent:**
   - *Place:* position on the field, and relative to itself both as seen on the field and in front of or beside it; heading; distance; whether they are touching
   - *Motion:* speed, relative velocity, and how fast it is closing in
@@ -36,11 +36,11 @@ Three axes (forward, right, turn) from -1 to 1, and seven buttons: intake, score
 | 5000 (and 2910 V1, which the AI only meets as somebody else's robot) | Swaps the intake in use from the left side to the right. "Heading" and the close-up fuel map follow that intake |
 | 1323 | Raises a panel that blocks shots. It folds while the intake is down, so a press also lets go of Intake for three seconds |
 
-New models are taught to keep an extendable hopper extended, and copy the driver on which side to use. When to raise the blocker is left to training. For other robots the special does nothing the AI knows of. Opponents' specials are read from their moving parts, or for a hopper from how much it holds.
+The driver keeps an extendable hopper extended and picks the side to use. When to raise the blocker is left to training. For other robots the special does nothing the AI knows of. Opponents' specials are read from their moving parts, or for a hopper from how much it holds.
 
-**Stow** is the game's "Intake in" key: the intake goes in, pushing the fuel in front of it into the robot, and stays in until Intake is pressed. Because the AI holds Intake nearly all the time, each press keeps the intake in for at least a second. Replay files do not show this key, so the AI finds out by trying it now and then, or from matches saved with `frs-ai record` when a new model is made.
+**Stow** is the game's "Intake in" key: the intake goes in, pushing the fuel in front of it into the robot, and stays in until Intake is pressed. Because the AI holds Intake nearly all the time, each press keeps the intake in for at least a second. Replay files do not show this key, so the AI finds out by trying it now and then.
 
-**Still** lets go of all three axes. While training, the axes are shaken a little to try things out, so without this button a robot could never stand still to shoot. In recordings it counts as pressed when nobody touched the axes. Models from before it was added are taught it from the saved recordings when training starts; the rest of what they know stays the same.
+**Still** lets go of all three axes. While training, the axes are shaken a little to try things out, so without this button a robot could never stand still to shoot. In recordings it counts as pressed when nobody touched the axes.
 
 ## What it is rewarded for
 
@@ -87,9 +87,11 @@ Some robots usually score ten times as much as others. Rewards are divided by th
 
 ## How it trains
 
-1. **Demonstrations.** A simple hand-written driver (`driver.py`) plays, and each new model learns to copy it, so it starts out able to play. While its hub is active, the driver estimates the balls a second it would score by clearing its own zone and by fetching a load from the densest pile outside, and does the better one. The estimate uses the robot's fire rate, intake, speed, hopper room and shoot-on-the-move rating, and the time left. At home it can also shoot while it collects, and the lower a robot's shoot-on-the-move rating, the slower it drives while doing so; if collecting first and then stopping to shoot is quicker, it does that. Robots rated under about 17% always stop. While the hub is inactive it passes fuel home as a stock, and keeps the last load to shoot. It extends extendable hoppers at once, and robots with two intakes use the one nearer to facing the fuel. New models pick up its habits, bad ones too, so it is worth improving. The solo model copies solo matches. The unified model copies those and private-room matches; without the second kind it froze as soon as another robot was on the field.
-2. **Corrections.** A copy of the driver alone gets lost where the driver never goes: test models spent 35% of their decisions pushing against the hub's walls or the tower without moving. So each new model plays 6 rounds in which the driver notes what it would have done at every decision; after each round the model starts over from all recordings with those notes added.
-3. **PPO.** The network plays, and updates after every round. Solo rounds and private-room rounds alternate. The first two updates of each model train only its score prediction.
+1. **The driver suggests.** At every decision a hand-written driver (`driver.py`) works out what it would do. The network sees that and adds its own output to it. A new model adds nothing, so it starts out playing like the driver. While its hub is active, the driver estimates the balls a second it would score by clearing its own zone and by fetching a load from the densest pile outside, and does the better one. The estimate uses the robot's fire rate, intake, speed, hopper room and shoot-on-the-move rating, and the time left. At home it can also shoot while it collects, and the lower a robot's shoot-on-the-move rating, the slower it drives while doing so; if collecting first and then stopping to shoot is quicker, it does that. Robots rated under about 17% always stop. While the hub is inactive it passes fuel home as a stock, and keeps the last load to shoot. It extends extendable hoppers at once, and robots with two intakes use the one nearer to facing the fuel.
+2. **The network learns when to do better.** While training, the actions vary a little around what the model intends, and PPO strengthens the variations that turned out well. A pull back towards the driver, halved every 100 updates, keeps chance from leading the model astray early on. The first two updates of a new model only teach it to predict rewards; how it plays does not change yet.
+3. **Three rounds per update.** `both` alternates between three solo rounds and three private-room rounds. Updates used to follow every round, and tested on matches they had not learned from, they brought no gain: one round holds too few independent matches to tell good decisions from lucky ones.
+
+Before this, models learned to copy the driver from recordings and then trained without it. In matches they had not seen they drove in roughly the driver's direction only about half the time, and after 135 updates scored less than half as much.
 
 Each model goes through every robot in the pool in a random order before any comes back, so all get equal practice. The order is saved with the model, so restarting does not disturb it. Room matches take one turn each. In room matches between bots everyone drives the same robot (a mirror), so results reflect driving and not the robot. Room rounds go through 1v1, 2v1, 2v2, 3v2 and 3v3 in turn, as far as there are windows, so the uneven ones are intended: the model has to cope with any number of robots.
 
@@ -100,12 +102,7 @@ One round takes about 3 minutes, because matches run in real time. Expect improv
 
 ## Matches by people
 
-Replay files and recorded matches (`frs-ai replays`, `frs-ai record`) are used in two ways:
-
-- **A new model** copies them along with the hand-written driver's matches. People's matches make up three quarters of the lessons, repeated up to 10 times if there are few.
-- **During training** every update also pulls the model a little towards what people did. The pull halves every 100 updates, so later the AI's own results decide.
-
-The solo model learns from solo matches. The unified model copies both, and is pulled towards room matches if there are any. A specialist uses only matches with its own robot.
+**Training does not use these at the moment.** Models now build on the driver's suggestions, and matches converted or recorded before that do not hold them. New ones do: `frs-ai replays` and `frs-ai record` save what the driver would have done beside what the person did. To get that into older ones, convert the replay files again; matches saved with `record` cannot be converted.
 
 A replay file holds where everything was 30 times a second, but not what the driver pressed. That is worked out from the motion:
 
@@ -127,7 +124,6 @@ A robot pushing without moving, for example when pinned, looks as if nothing was
 | `solo.pt`, `unified.pt` | Latest models, with what is needed to resume |
 | `solo-254.pt`, `unified-254.pt` | Specialists for one robot, if you trained any |
 | `solo_best.pt` | Solo model with the best running average, kept from the 6th update on |
-| `demos.pt`, `room_demos.pt` | Recorded solo and room demonstrations, and the corrections |
 | `matches.jsonl` | Detailed stats, one line per robot per match, for `frs-ai dashboard` |
 | `dashboard.html` | The last dashboard made |
 | `log.jsonl` | One line per update or error |
@@ -137,5 +133,5 @@ In an update line, each entry in `scores` is robot, alliance, score, average spe
 ## Limits
 
 - The unified model learns against copies of itself, so it may not be ready for human tactics.
-- The demonstrations never climb or raise 1323's blocker, so those are learned by trial.
+- The driver never climbs or raises 1323's blocker, so those are learned by trial.
 - "Best" is only tracked for solo; a room score depends on the opponent.

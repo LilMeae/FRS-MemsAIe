@@ -103,6 +103,11 @@ class Driver:
         home = max(stop, sweep)
         return home * (SWITCH if self.clearing else 1 / SWITCH) > out
 
+    def advise(self, view, me):
+        """What it would do now, as the network's own outputs."""
+        a = self.act(view, me)
+        return a + [float(max(map(abs, a[:S.N_AXES])) < 0.1), 0.0]        # "still"; it never pulls the intake in
+
     def act(self, view, me):
         self.robot = self.robot or next((r for r in ALL if r["team"] == me["team"]), ALL[0])
         side = -1.0 if me["alliance"] == "blue" else 1.0       # everything below is in blue's frame

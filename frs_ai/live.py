@@ -120,7 +120,8 @@ class Intake:
         return inp
 
 
-def view_to_obs(view, local_id, robot, special=False, device="cpu", stowed=False):
+def view_to_obs(view, local_id, robot, special=False, device="cpu", stowed=False, advice=None):
+    """advice: what the hand-written driver would do now, see Driver.advise()."""
     robots = {"blue": [], "red": []}
     for r in view["robots"]:
         robots[r["alliance"]].append(r)
@@ -157,7 +158,7 @@ def view_to_obs(view, local_id, robot, special=False, device="cpu", stowed=False
                      torch.tensor([float(view["clock"])], device=d), p[None][..., [0, 2]], floor[None],
                      torch.zeros(1, 6, device=d), torch.full((1, 6), robot["speed"], device=d), which,
                      torch.tensor(features(robot) + [float(special)], device=d), stat, kind, many(extra))
-    return torch.cat([ego, torch.tensor([[float(stowed)] + special_kind(robot)], device=d)], 1), oth, grids
+    return torch.cat([ego, torch.tensor([[float(stowed)] + special_kind(robot) + list(advice or [0.0] * S.ACT_DIM)], device=d)], 1), oth, grids
 
 
 def action_to_input(a):

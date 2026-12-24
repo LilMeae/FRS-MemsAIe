@@ -14,8 +14,8 @@
 | `frs_ai/stats.py` | What each robot is doing, and match statistics (accuracy, fouls, points per period) |
 | `frs_ai/dashboard.html` | The stats page; `frs-ai dashboard` fills in the data |
 | `frs_ai/replay.py` | Reads `.frcreplay` files and works out the drivers' inputs |
-| `frs_ai/human.py` | Matches by people as demonstrations: converting, recording, loading |
-| `frs_ai/driver.py` | Hand-written driver for demonstrations |
+| `frs_ai/human.py` | Matches by people: converting, recording, loading |
+| `frs_ai/driver.py` | Hand-written driver whose suggestion the models build on |
 | `frs_ai/robots.py`, `robots.json` | Robot list, stats and the banned robot |
 | `frs_ai/field.py` | Field measurements, match phases, list of actions |
 | `frs_ai/paths.py` | Folders and finding Chrome |
@@ -38,7 +38,7 @@ A running training keeps the code it started with. Stop and start it to use your
 - **Add a button:** add it to the end of `BUTTONS` in `field.py` and map it in `action_to_input` in `live.py`.
 - **Add an input:** change `EGO` or `OTHER` in `model.py` and fill it in `build_obs`.
 
-Adding a button or an input changes the network's shape. For inputs, extend `upgrade_net()` and `upgrade_ego()` in `model.py` so older models and recordings keep working: new inputs start with zero weight, so a model plays exactly as before until it learns to use them. After adding a button, run `train --imitate`; `widen()` marks it as unpressed in old recordings.
+Adding a button or an input changes the network's shape. For inputs, extend `upgrade_net()` and `upgrade_ego()` in `model.py` so older models and recordings keep working: new inputs start with zero weight, so a model plays exactly as before until it learns to use them. `suggested()` in `model.py` turns the driver's suggestion into the network's starting point; a new button also needs a value in `Driver.advise()`.
 
 ## Rules to keep
 

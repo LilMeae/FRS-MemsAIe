@@ -13,7 +13,6 @@ POOL = [r for r in ALL if r["label"] not in BANNED]
 FOLDED = {"1678": 55, "498": 42, "5460": 48}             # balls that fit until the special extends the hopper
 TWO_SIDED = {"2910 V1", "5000"}         # collects on its left, and with the special on on its right
 BLOCKER = {"1323"}                      # raises a panel against shots; it folds again while the intake is down
-SPECIALS = [r for r in POOL if r["label"] in {*FOLDED, *TWO_SIDED, *BLOCKER}]
 
 
 def special_kind(r):

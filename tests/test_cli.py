@@ -52,7 +52,7 @@ def test_train_refuses_to_run_twice_and_clears_an_old_stop(monkeypatch, tmp_path
     got = []
 
     async def fake(a):
-        got.append(a.demos)
+        got.append(a.rounds)
     monkeypatch.setattr("frs_ai.train.main", fake)
     monkeypatch.setattr(cli, "RUNS", tmp_path)
     monkeypatch.setattr(cli, "take_lock", lambda: None)
@@ -64,126 +64,7 @@ def test_train_refuses_to_run_twice_and_clears_an_old_stop(monkeypatch, tmp_path
     monkeypatch.setattr(cli, "take_lock", lambda: Lock())
     (tmp_path / "STOP").touch()
     cli.main(["train"])
-    assert got == [None] and not (tmp_path / "STOP").exists()
-
-
-def test_new_models_learn_from_the_right_demonstrations(monkeypatch, tmp_path):
-    """solo copies solo matches; unified also copies room matches; a saved model is left alone."""
-    import asyncio
-    import torch
-    from frs_ai import train
-
-    calls, copied = [], {}
-
-    class Win:
-        def __init__(self, pw, index): self.index, self.gpu, self.closed = index, "test", False
-        async def connect(self): return self
-        async def host_room(self, r): return "ABCD"
-        async def join_room(self, code, r): pass
-        async def start_room(self, n): pass
-
-    async def play(w, net, robot, seconds, driver=None, mode="singleplayer", teach=False):
-        calls.append((mode, "teach" if teach else driver is not None))
-        return ({**({"teach": torch.ones(200, train.live.S.ACT_DIM)} if teach else {}), "rew": torch.full((200,), float(mode == "private_room")), "ego": torch.zeros(200, EGO), "act": torch.zeros(200, train.live.S.ACT_DIM), "oth": torch.zeros(200, 5, OTHER),
-                 "grid": torch.zeros(200, 2, 16, 32, dtype=torch.uint8), "points_only": torch.tensor(True)},
-                {"robot": "254", "alliance": "blue", "score": 1.0, "hz": 9})
-
-    def imitate(net, demos, people=(), tick=None):
-        kinds = {bool(d["rew"][0]) for d in demos}
-        copied["unified" if True in kinds else "solo"] = kinds
-        return {}
-    monkeypatch.setattr(train, "Window", Win)
-    monkeypatch.setattr(train, "play", play)
-    monkeypatch.setattr(train, "imitate", imitate)
-    monkeypatch.setattr(train, "teach_still", lambda *x: {})
-    monkeypatch.setattr(train, "RUNS", tmp_path)
-    args = cli.parser().parse_args(["train", "--windows", "2", "--rounds", "0"])
-    asyncio.run(train.main(args))
-    assert copied == {"solo": {False}, "unified": {False, True}}
-    six = train.LESSONS * 2                              # then each model plays while the driver corrects it
-    assert calls.count(("singleplayer", "teach")) == six and calls.count(("private_room", "teach")) == six
-    fixes = [t for t in torch.load(tmp_path / "demos.pt", weights_only=True) if "lesson" in t]
-    assert len(fixes) == six and all(t["act"].eq(1).all() and "teach" not in t for t in fixes)
-    assert calls.count(("singleplayer", True)) == 6 and calls.count(("private_room", True)) == 6
-    calls.clear()
-    asyncio.run(train.main(args))                        # both saved now: nothing to copy
-    (tmp_path / "unified.pt").unlink()
-    asyncio.run(train.main(args))                        # recordings exist: copy them, play none
-    assert not calls
-
-    # Asked to stop while recording: no further round is played, and the next start records only the rest.
-    for f in tmp_path.iterdir():
-        f.unlink()
-    copied.clear()
-    real = play
-
-    async def play_then_stop(*x, **k):
-        (tmp_path / "STOP").touch()
-        return await real(*x, **k)
-    monkeypatch.setattr(train, "play", play_then_stop)
-    asyncio.run(train.main(args))
-    assert len(calls) == 2 and not copied and '"stopped"' in (tmp_path / "log.jsonl").read_text().splitlines()[-1]
-    (tmp_path / "STOP").unlink()
-    monkeypatch.setattr(train, "play", real)
-    asyncio.run(train.main(args))
-    assert calls.count(("singleplayer", True)) == 6 and calls.count(("private_room", True)) == 6 and len(copied) == 2
-    assert not list(tmp_path.glob("*.part"))
-
-
-@pytest.mark.parametrize("how", ["stop", "closed", "ctrl+c"])
-def test_training_can_end_while_a_model_is_learning(how, monkeypatch, tmp_path):
-    """That takes minutes. Nothing half-learned is saved, and the next start learns before it plays."""
-    import asyncio
-    import time
-    import torch
-    from frs_ai import train
-
-    wins, learning, played = [], [], []
-
-    class Win:
-        def __init__(self, pw, index): self.index, self.gpu, self.closed = index, "test", False; wins.append(self)
-        async def connect(self): return self
-
-    async def play(w, *x, **k):
-        played.append(w.index)
-
-    def imitate(net, demos, people=(), tick=None):
-        learning.append(len(demos))
-        for _ in range(500):                                 # up to 10 seconds
-            if len(learning) == 1 and tick:
-                tick(0.5)
-                time.sleep(0.02)
-        return {}
-    for name, value in (("Window", Win), ("play", play), ("imitate", imitate), ("teach_still", lambda *x: {}), ("RUNS", tmp_path), ("by_people", lambda *x: ([], []))):
-        monkeypatch.setattr(train, name, value)
-    L = train.Learner("solo")
-    L.st["lessons"] = train.LESSONS - 1
-    L.save()
-    lesson = {"rew": torch.zeros(200), "ego": torch.zeros(200, EGO), "act": torch.zeros(200, train.live.S.ACT_DIM), "oth": torch.zeros(200, 5, OTHER), "score": torch.tensor(1.0),
-              "sides": torch.tensor(True), "grid": torch.zeros(200, 2, 16, 32, dtype=torch.uint8), "lesson": torch.tensor(train.LESSONS - 1)}
-    torch.save([lesson], tmp_path / "demos.pt")
-    before = (tmp_path / "solo.pt").read_bytes()
-    args = cli.parser().parse_args(["train", "--windows", "2", "--rounds", "0", "--mode", "solo"])
-
-    async def interrupted():
-        job = asyncio.create_task(train.main(args))
-        while not learning:
-            await asyncio.sleep(0.01)
-        if how == "stop":
-            (tmp_path / "STOP").touch()
-        elif how == "closed":
-            for w in wins:
-                w.closed = True
-        else:
-            job.cancel()                                     # what asyncio.run does on Ctrl+C
-        await asyncio.wait([job])
-        assert job.cancelled() == (how == "ctrl+c")
-    began = time.time()
-    asyncio.run(interrupted())
-    assert time.time() - began < 5 and (tmp_path / "solo.pt").read_bytes() == before
-    (tmp_path / "STOP").unlink(missing_ok=True)
-    asyncio.run(train.main(args))
-    assert learning == [1, 1] and not played and train.Learner("solo").st["lessons"] == train.LESSONS
+    assert got == [-1] and not (tmp_path / "STOP").exists()
 
 
 def test_stop_waits_for_the_end_and_notices_another_copy(monkeypatch, tmp_path, capsys):
@@ -225,7 +106,7 @@ def test_specialists_copy_the_shared_model_and_leave_it_alone(monkeypatch, tmp_p
         async def connect(self): return self
     used = []
 
-    async def match(w, net, robot, seconds, driver=None, mode="singleplayer"):
+    async def match(w, net, robot, seconds, mode="singleplayer"):
         used.append(robot["label"])
         n = 128
         return ({"ego": torch.randn(n, EGO), "oth": torch.zeros(n, 5, OTHER), "grid": torch.zeros(n, 2, 16, 32, dtype=torch.uint8),
@@ -262,11 +143,10 @@ def test_closed_windows_are_reopened_unless_all_are_closed(monkeypatch, tmp_path
             self.closed = False
             return self
 
-    async def match(w, net, robot, seconds, driver=None, mode="singleplayer"):
+    async def match(w, net, robot, seconds, mode="singleplayer"):
         played.append(w.index)
         w.closed = w.index == 1 or len(played) > 2                  # one window closes, then both
         raise RuntimeError("closed")
-    monkeypatch.setattr(train, "LESSONS", 0)
     monkeypatch.setattr(train, "Window", Win)
     monkeypatch.setattr(train, "play", match)
     monkeypatch.setattr(train, "RUNS", tmp_path)
@@ -320,6 +200,47 @@ def test_wipe_moves_or_deletes_only_after_checks(monkeypatch, tmp_path):
     assert not left() and len(list(kept.iterdir())) == 4  # earlier archives survive
 
 
+def test_stop_between_rounds_still_learns_from_those_played(monkeypatch, tmp_path):
+    import asyncio
+    import torch
+    from frs_ai import train
+    learned = []
+
+    class Win:
+        def __init__(self, pw, index): self.index, self.gpu, self.closed = index, "test", False
+        async def connect(self): return self
+
+    async def play(w, net, robot, seconds, mode="singleplayer"):
+        (tmp_path / "STOP").touch()
+        return {"rew": torch.zeros(200)}, {"robot": "254", "alliance": "blue", "score": 1.0, "hz": 9, "fire_speed": 0, "special": 0}
+    for name, value in (("Window", Win), ("play", play), ("ppo", lambda net, opt, trs, **k: learned.append((len(trs), k["critic_only"])) or {}), ("RUNS", tmp_path), ("rescale", lambda t, u, r: t)):
+        monkeypatch.setattr(train, name, value)
+    asyncio.run(train.main(cli.parser().parse_args(["train", "--windows", "2"])))
+    assert learned == [(2, True)] and train.Learner("solo").st["updates"] == 1    # a new model first only learns to predict
+
+
+def test_models_from_before_the_suggestions_are_kept_and_still_play(monkeypatch, tmp_path):
+    import torch
+    from frs_ai import play, train
+    for m in (train, play):
+        monkeypatch.setattr(m, "RUNS", tmp_path)
+    train.Learner("solo").save()
+    assert train.set_aside() is None
+    old = torch.load(tmp_path / "solo.pt", weights_only=True)
+    old["net"] = {k: v for k, v in old["net"].items() if k != "follows"}
+    old["net"]["ego.0.weight"] = old["net"]["ego.0.weight"][:, :-train.live.S.ACT_DIM]
+    torch.save(old, tmp_path / "solo.pt")
+    for f in ("matches.jsonl", "demos.pt", "TRAINING"):
+        (tmp_path / f).touch()
+    net = play.load(["solo"], cli.robot("254"))[0]
+    x = torch.randn(3, EGO), torch.zeros(3, 5, OTHER), torch.zeros(3, 2, 16, 32)
+    same = (torch.cat([x[0][:, :-10], torch.randn(3, 10)], 1), *x[1:])
+    assert not net.follows and torch.equal(net(*x)[0], net(*same)[0])             # it takes no notice of suggestions
+    folder = train.set_aside()
+    assert {p.name for p in folder.iterdir()} == {"solo.pt", "matches.jsonl", "demos.pt"}
+    assert (tmp_path / "TRAINING").exists() and not train.Learner("solo").loaded
+
+
 def test_every_robot_has_a_turn_before_any_repeats():
     from frs_ai.robots import POOL, deal
 
@@ -351,7 +272,7 @@ def test_every_window_plays_in_every_round(monkeypatch, tmp_path):
         async def join_room(self, code, r): rooms[int(code)].append(self.index)
         async def start_room(self, n): assert n == len(rooms[-1])
 
-    async def play(w, net, robot, seconds, driver=None, mode="singleplayer"):
+    async def play(w, net, robot, seconds, mode="singleplayer"):
         played.append((w.index, mode, net.pi.bias[0].item()))
         side = "red" if mode == "private_room" and any(w.index in r[1::2] for r in rooms[-2:]) else "blue"
         return ({"rew": torch.zeros(200), "ego": torch.zeros(200, EGO), "act": torch.zeros(200, train.live.S.ACT_DIM), "solo": torch.tensor(mode == "singleplayer")},
@@ -360,27 +281,30 @@ def test_every_window_plays_in_every_round(monkeypatch, tmp_path):
     def ppo(net, opt, trs, **k):
         learned.append([bool(t["solo"]) for t in trs])
         return {}
-    for name, value in (("Window", Win), ("play", play), ("ppo", ppo), ("RUNS", tmp_path), ("LESSONS", 0), ("rescale", lambda t, u, r: t), ("by_people", lambda *x: ([], []))):
+    for name, value in (("Window", Win), ("play", play), ("ppo", ppo), ("RUNS", tmp_path), ("rescale", lambda t, u, r: t)):
         monkeypatch.setattr(train, name, value)
     for name, mark in (("solo", 1.0), ("unified", 2.0)):     # saved models, told apart by one number
         L = train.Learner(name)
         L.net.pi.bias.data[0] = mark
-        L.st["updates"] = 3                                  # the next room round is 3v2
+        L.st["rounds"] = 3                                   # the next room round is 3v2
+        L.st["warm"] = 0
         L.save()
-    asyncio.run(train.main(cli.parser().parse_args(["train", "--windows", "6", "--rounds", "3"])))
-    rounds = [sorted(played[i:i + 6]) for i in range(0, 18, 6)]
-    assert len(played) == 18 and all([p[0] for p in r] == list(range(6)) for r in rounds)
-    assert rounds[1] == [(i, "private_room", 2.0) for i in range(5)] + [(5, "singleplayer", 1.0)]
-    assert learned == [[True] * 6, [False] * 5, [True] * 7]  # the extra solo match went to the solo model
+    asyncio.run(train.main(cli.parser().parse_args(["train", "--windows", "6", "--rounds", "9"])))
+    rounds = [sorted(played[i:i + 6]) for i in range(0, 54, 6)]
+    assert len(played) == 54 and all([p[0] for p in r] == list(range(6)) for r in rounds)
+    assert rounds[3] == [(i, "private_room", 2.0) for i in range(5)] + [(5, "singleplayer", 1.0)]
+    assert learned == [[True] * 18, [False] * 17, [True] * 19]     # three rounds each; the extra solo match went to the solo model
     log = [json.loads(x) for x in (tmp_path / "log.jsonl").read_text().splitlines()]
-    assert [x["teams"] for x in log if "teams" in x] == ["3v2 + solo"]
-    for name, turns in (("solo", 13), ("unified", 1)):       # a room takes one turn; the turns are saved with the model
+    assert [x["teams"] for x in log if "teams" in x] == ["3v2 + solo + 3v3 + 1v1 + 2v2"]
+    for name, turns in (("solo", 37 % len(POOL)), ("unified", 4)):       # a room takes one turn; the turns are saved with the model
         assert len(train.Learner(name).st["robots"]) == len(POOL) - turns
+    history = [json.loads(x) for x in (tmp_path / "matches.jsonl").read_text().splitlines()]
+    assert len(history) == 54 and {(h["model"], h["update"]) for h in history} == {("solo", 1), ("unified", 1), ("solo", 2)}
 
     played.clear(); learned.clear(); rooms.clear()
     broken.add(0)                                            # the first room does not open: its windows play solo
     asyncio.run(train.main(cli.parser().parse_args(["train", "--windows", "6", "--rounds", "1", "--mode", "unified"])))
-    assert sorted(p[0] for p in played) == list(range(6)) and learned == [[True] * 6]
+    assert sorted(p[0] for p in played) == list(range(6)) and learned[0].count(True) >= 2
     broken.clear(); played.clear(); learned.clear(); rooms.clear()
     asyncio.run(train.main(cli.parser().parse_args(["train", "--windows", "6", "--rounds", "1", "--mode", "unified"])))
-    assert sorted(len(r) for r in rooms) == [2, 4] and learned == [[False] * 6]
+    assert sum(len(r) for r in rooms) == 6 and learned == [[False] * 6]

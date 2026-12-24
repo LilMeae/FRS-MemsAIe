@@ -14,6 +14,7 @@ import time
 import torch
 
 from . import live, replay
+from .driver import Driver
 from .paths import REPLAYS
 from .robots import ALL, BANNED
 from .train import Pace, outcome, reward, save, tells_side, total, widen
@@ -28,7 +29,7 @@ def demonstration(steps, my_id):
     """steps: [(view, inputs)] of one match. The same record the AI makes of its own matches."""
     tr = {k: [] for k in ("ego", "oth", "grid", "act", "rew")}
     prev, shooting, special, robot, al = None, False, live.Special(), None, None
-    intake = live.Intake()
+    intake, driver = live.Intake(), None
     for v, act in steps:
         if v["phase"] not in live.S.PHASE_ID:
             continue
@@ -36,8 +37,11 @@ def demonstration(steps, my_id):
         if me is None:
             break
         robot, al = BY_TEAM[me["team"]], me["alliance"]
+        if driver is None:
+            driver = Driver(robot)
+            driver.noting = True                             # somebody else drives, so its own escapes are no use
         mine = special.see(v, my_id)
-        for k, o in zip(("ego", "oth", "grid"), live.view_to_obs(v, my_id, robot, mine, stowed=intake.inside)):
+        for k, o in zip(("ego", "oth", "grid"), live.view_to_obs(v, my_id, robot, mine, stowed=intake.inside, advice=driver.advise(v, me))):
             tr[k].append(o[0])
         hop = me["hopperFuel"] or 0
         cur = (total(v, al), total(v, "red" if al == "blue" else "blue"), hop, (me["vel"][0], me["vel"][2]))

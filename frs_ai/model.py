@@ -1,7 +1,7 @@
 """Observations and the end-to-end policy network.
 
 Observation for one robot, always seen as if it were blue (red is rotated 180 degrees):
-  ego     (EGO,)            own pose, hopper, hub, score, phase, clock, robot type and live status
+  ego     (EGO,)            own pose, hopper, hub, score, phase, clock, robot type, live status and the driver's suggestion
   others  (5, OTHER)        every other robot: where it is, its load, status and type; masked when absent
   grids   (2, 16, 32)       floor fuel: whole field, and a fine patch in the robot's own frame
 """
@@ -21,7 +21,8 @@ STATE, STATS = 28, len(features(ALL[0]))
 PLACE = 22                                           # position, motion and load of another robot
 SPECIAL = STATE + STATS                              # our special on/off
 KINDS = 3                                            # what the special does: extends the hopper, swaps sides, blocks
-EGO = STATE + STATS + 1 + STATUS + 1 + KINDS         # match state, our robot's stats, special on/off, live status, intake in, its kind
+KIND = STATE + STATS + 1 + STATUS + 1                 # after match state, our robot's stats, special on/off, live status, intake in
+EGO = KIND + KINDS + S.ACT_DIM                       # and at the end what the hand-written driver would do now
 OTHER = PLACE + STATUS + STATS + 1 + KINDS           # the same for every other robot, friend or opponent
 GW, GH = 32, 16
 OLD_STATS = 8                                        # files from before robot types hold only the first 8 stats
@@ -108,8 +109,26 @@ def grid(x, y, cx, cy, w):
     return g.view(m, GH, GW)
 
 
+# How sure a model that follows the driver starts out, before the sigmoid: a button the driver presses is let go in 1 of
+# 90 decisions, one it leaves alone is tried in 1 of 250. The special is a switch, so a stray press lasts: 1 in 1100.
+PRESS, LEAVE, LEAVE_SPECIAL = 4.5, S.RARELY, -7.0
+
+
+def suggested(ego):
+    """The driver's suggestion as network outputs: before the tanh for the axes, before the sigmoid for the buttons."""
+    a = ego[..., -S.ACT_DIM:]
+    buttons = torch.where(a[..., S.N_AXES:] > 0.5, PRESS, LEAVE)
+    special = S.BUTTONS.index("special")
+    buttons[..., special] = torch.where(a[..., S.N_AXES + special] > 0.5, PRESS, LEAVE_SPECIAL)
+    return torch.cat([torch.atanh(a[..., :S.N_AXES].clamp(-0.97, 0.97)), buttons], -1)
+
+
 class Policy(nn.Module):
-    """Game data in, joystick axes and buttons out. Works with any number of other robots."""
+    """Game data in, joystick axes and buttons out. Works with any number of other robots.
+
+    It adds its own output to the hand-written driver's suggestion. A new model adds nothing, so it plays
+    like the driver, and training teaches it when to do something else.
+    """
 
     def __init__(self, hidden=384):
         super().__init__()
@@ -125,14 +144,15 @@ class Policy(nn.Module):
         self.trunk = nn.Sequential(nn.Linear(256 + 128 + 192, hidden), nn.LayerNorm(hidden), nn.ReLU(),
                                    nn.Linear(hidden, hidden), nn.ReLU())
         self.pi, self.v = nn.Linear(hidden, S.ACT_DIM), nn.Linear(hidden, 1)
-        self.log_std = nn.Parameter(torch.full((S.N_AXES,), -0.5))
-        nn.init.orthogonal_(self.pi.weight, 0.01)
+        self.log_std = nn.Parameter(torch.full((S.N_AXES,), -1.6))            # explore gently around the driver
+        self.register_buffer("follows", torch.ones(()))      # 0 for models from before the suggestions
+        nn.init.zeros_(self.pi.weight)
         nn.init.zeros_(self.pi.bias)
         nn.init.orthogonal_(self.v.weight, 1.0)
 
     def forward(self, ego, oth, grids):
         h = self.hidden_state(ego, oth, grids)
-        return self.pi(h), self.v(h).squeeze(-1)
+        return self.pi(h) + self.follows * suggested(ego), self.v(h).squeeze(-1)
 
     def hidden_state(self, ego, oth, grids):
         e = self.ego(ego)
@@ -176,7 +196,7 @@ def upgrade_ego(ego):
         ego = torch.cat([ego[:, :STATE], now, special], 1)
     if ego.shape[1] < EGO:
         ego = widen_to(ego, EGO).clone()
-        ego[:, -KINDS:] = torch.tensor(special_kind(from_stats(ego[0, STATE:SPECIAL].tolist())), dtype=ego.dtype)
+        ego[:, KIND:KIND + KINDS] = torch.tensor(special_kind(from_stats(ego[0, STATE:SPECIAL].tolist())), dtype=ego.dtype)
     return ego
 
 
@@ -209,11 +229,11 @@ def upgrade_net(net):
     """
     w, o = net["ego.0.weight"], net["other.0.weight"]
     pi, bias = net["pi.weight"], net["pi.bias"]
-    if w.shape[1] == EGO and o.shape[1] == OTHER and len(pi) == S.ACT_DIM:
+    if w.shape[1] == EGO and o.shape[1] == OTHER and len(pi) == S.ACT_DIM and "follows" in net:
         return net
     new = S.ACT_DIM - len(pi)
     start = bias.new_tensor([-8.0 if i == S.STILL else S.RARELY for i in range(len(pi), S.ACT_DIM)])   # "still" is taught instead
-    net = {**net, "pi.weight": torch.cat([pi, pi.new_zeros(new, pi.shape[1])]), "pi.bias": torch.cat([bias, start])}
+    net = {"follows": bias.new_zeros(()), **net, "pi.weight": torch.cat([pi, pi.new_zeros(new, pi.shape[1])]), "pi.bias": torch.cat([bias, start])}
     if w.shape[1] == STATE + OLD_STATS + 1:                  # from before robot types
         cut = STATE + OLD_STATS
         w = torch.cat([w[:, :cut], w.new_zeros(len(w), STATS - OLD_STATS), w[:, cut:]], 1)

@@ -11,12 +11,10 @@ Trains until stopped, continuing from the models in `runs/`. Only one training c
 | `--mode both\|solo\|unified` | `both` | Which model to train. `both` alternates between them. |
 | `--robot NAME` | all robots | Train a specialist: a copy of the shared model that only plays this robot. See below. |
 | `--windows N` | 4 | Chrome windows, 2-6. All of them play in every round. Room rounds cycle through matches of 2 up to N robots, so 6 includes 3v3; the windows left over play another room match, or a solo match if it is only one. |
-| `--demos N` | 3 for a new model with no recordings | First play N new rounds of each kind with the hand-written driver and copy it. Correction rounds already saved are used again. **Restarts both models.** |
-| `--imitate` | off | Restart both models from the saved demonstrations and corrections. Correction rounds that are missing (6 for each model) are played first |
-| `--rounds N` | no limit | Stop after N rounds |
+| `--rounds N` | no limit | Stop after N rounds. Models update after every 3 |
 | `--seconds S` | 175 | Longest match |
 
-`--demos` and `--imitate` replace `solo.pt` and `unified.pt`. To restart just one model, move its file out of `runs/` and run `train`. Copy them somewhere first if you want to keep them.
+A new model starts out playing like the hand-written driver, so there is nothing to record first. To restart just one model, move its file out of `runs/` and run `train`. Models from before the driver's suggestions are moved to `runs/old/<date and time>` when training starts, with their history; copied back, they still work with `play` and `join`.
 
 ### Specialists
 
@@ -53,17 +51,17 @@ A room match counts once for every bot in it. Matches from before this feature h
 
 ## stop
 
-Asks training to finish its current matches (up to 3 minutes), save and exit, and waits until it has. This works during demonstrations too; the next `train` records the rounds that are left. While a new model is learning from recordings, which takes minutes and plays no matches, it stops within seconds; the next `train` (without `--imitate`) does that learning again. Run it in the folder training was started from. The bot windows stay open; close them if you like. Ctrl+C in the training window stops at once and loses only the matches being played. Closing every bot window also ends training; if only some are closed, they are reopened.
+Asks training to finish its current matches (up to 3 minutes), save and exit, and waits until it has. An update takes in 3 rounds; when stopped in between, the model learns from the rounds already played. Run it in the folder training was started from. The bot windows stay open; close them if you like. Ctrl+C in the training window stops at once and loses the matches since the last update. Closing every bot window also ends training; if only some are closed, they are reopened.
 
 ## wipe
 
-Clears all models (specialists too), demonstrations, logs and match stats, so the next `train` starts from zero, beginning with new demonstrations. Matches by people (the `replays` folder) are kept. Use it after changing rewards or anything else that makes earlier training misleading.
+Clears all models (specialists too), logs and match stats, so the next `train` starts with new models. Matches by people (the `replays` folder) are kept. Use it after changing rewards or anything else that makes earlier training misleading.
 
 Files are moved to `runs/old/<date and time>`; move them back to undo it. `--delete` erases them for good instead, after you type `delete` to confirm; earlier copies in `runs/old` are left alone. It refuses to run while any training is running on the computer.
 
 ## replays
 
-Turns replays saved from frsim.com (`.frcreplay`, any number of robots) into matches the AI learns from. Put the files in the `replays` folder, or name files or folders:
+Turns replays saved from frsim.com (`.frcreplay`, any number of robots) into matches the AI can learn from. **Training does not use them at the moment**, see [How it works](how-it-works.md#matches-by-people). Put the files in the `replays` folder, or name files or folders:
 
 ```
 frs-ai replays "C:\Users\you\Downloads"
@@ -71,17 +69,15 @@ frs-ai replays "C:\Users\you\Downloads"
 
 | Option | Default | Meaning |
 |---|---|---|
-| `--driver NAME` | everyone | Learn only from this driver; repeat for more. Otherwise every robot in a room match counts, opponents too |
+| `--driver NAME` | everyone | Take only this driver's matches; repeat for more. Otherwise every robot in a room match counts, opponents too |
 
 It takes 2-10 seconds a file and prints what it did with each robot. Skipped: matches under a minute, robots that were idle for over half the match, and robots the bots never use. Converting a file twice does not count it twice. To forget a match, delete its file in `replays/ready`.
-
-The next `train` uses them by itself (see [How it works](how-it-works.md#matches-by-people)). `train --imitate` also restarts the models from all demonstrations, which gives people's matches the most influence.
 
 Ask the drivers before using their matches. The `replays` folder is never committed: replay files hold driver names. The converted ones do not.
 
 ## record
 
-Opens a Chrome window for you to play in: singleplayer or any room, from the main menu. Every finished match is saved for training. Close the window or press Ctrl+C to stop; `--matches N` stops after N.
+Opens a Chrome window for you to play in: singleplayer or any room, from the main menu. Every finished match is saved. Close the window or press Ctrl+C to stop; `--matches N` stops after N.
 
 This is better than a replay, because your real inputs are saved, not worked out. Field-relative driving must be on. Ranked matches, matches left early and matches spent mostly idle are not saved.
 

@@ -26,7 +26,7 @@ powershell -ExecutionPolicy Bypass -File setup.ps1
 .\frs-ai train
 ```
 
-Four Chrome windows open and start playing. With no saved model, training begins with about 20 minutes of demonstration matches, then about 45 minutes in which the hand-written driver corrects the new models. To see progress or stop, use another terminal in the same folder:
+Four Chrome windows open and start playing. New models start out playing like the hand-written driver and learn when to do something better. To see progress or stop, use another terminal in the same folder:
 
 ```powershell
 .\frs-ai status

@@ -74,7 +74,7 @@ def updates(rs):
     """{model: its update rows}, counting only since that model last started over."""
     out = {"solo": [], "unified": []}
     for r in rs:
-        if "imitation" in r or "copied_from" in r:
+        if "imitation" in r or "copied_from" in r or "new" in r:
             out[r.get("model", "solo")] = []
         elif "update" in r:
             out.setdefault(r["model"], []).append(r)
@@ -122,8 +122,9 @@ def by_type(ups):
 
 
 def cmd_train(a):
-    if a.robot and (a.demos or a.imitate):
-        raise SystemExit("--robot continues from the shared model, so it cannot be combined with --demos or --imitate.")
+    if a.imitate:
+        raise SystemExit("--imitate is no longer needed: a new model starts out playing like the hand-written driver.\n"
+                         "Leave it out to continue training. To start over, use `frs-ai wipe` first.")
     lock = take_lock()
     if not lock:
         raise SystemExit("Training is already running. `frs-ai status` shows it, `frs-ai stop` ends it.")
@@ -264,7 +265,7 @@ def cmd_replays(a):
         except BadReplay as e:
             print(f"  not used: {e}")
     ready = len(list((REPLAYS / "ready").glob("*.pt")))
-    print(f"{used} robot matches converted; {ready} by people are ready for training.")
+    print(f"{used} robot matches converted; {ready} by people are saved. Training does not use them at the moment.")
 
 
 def history():
@@ -339,8 +340,7 @@ def parser():
     s.add_argument("--mode", choices=("both", "solo", "unified"), default="both", help="which model to train (default: both, in turn)")
     s.add_argument("--robot", type=robot, help="train a copy of the shared model on this robot only, for example 254")
     s.add_argument("--windows", type=count(2, 6), default=4, help="Chrome windows, 2-6 (default 4; 6 allows 3v3)")
-    s.add_argument("--demos", type=count(1, 50), help="rounds of new demonstrations first; restarts both models from them (default: 3 for a new model with no recordings)")
-    s.add_argument("--imitate", action="store_true", help="restart both models from the saved demonstrations")
+    s.add_argument("--imitate", action="store_true", help=argparse.SUPPRESS)
     s.add_argument("--rounds", type=int, default=-1, help="stop after this many rounds (default: never)")
     s.add_argument("--seconds", type=float, default=175, help="longest match, in seconds")
     add("stop", cmd_stop, "stop training after the current matches")
