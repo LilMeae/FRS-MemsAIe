@@ -189,7 +189,7 @@ async def record(matches=None):
     torch.set_num_threads(1)
     n = 0
     async with async_playwright() as pw:
-        w = await Window(pw, WINDOW, (1280, 800)).connect()
+        w = await Window(pw, WINDOW, (1280, 800), person=True).connect()
         await w.page.context.add_init_script(MODE_JS)
         await w.page.goto(URL, wait_until="domcontentloaded", timeout=60000)
         print("Play in the new Chrome window: singleplayer or any room, never ranked. Every finished match is saved.\n"

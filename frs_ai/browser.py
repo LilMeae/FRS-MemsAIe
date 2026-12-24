@@ -26,6 +26,21 @@ NO_ANIMATION = """(() => {
     transition-duration: 0s !important; transition-delay: 0s !important; scroll-behavior: auto !important; }`);
   document.adoptedStyleSheets = [...document.adoptedStyleSheets, sheet];
 })()"""
+FPS = 30
+# The game draws as often as the screen allows. Six windows doing that overload the computer: in a 3v3 the bots'
+# inputs then went missing for 30% of the time, and alliances scored about 300 instead of 700.
+FEWER_FRAMES = """(() => {
+  const real = window.requestAnimationFrame.bind(window), drop = window.cancelAnimationFrame.bind(window), gap = 1000 / FPS;
+  let queue = new Map(), id = 2 ** 30, last = -gap, waiting = false;
+  const frame = t => {
+    if (t - last < gap - 2) return real(frame);
+    last = t; waiting = false;
+    const now = queue; queue = new Map();
+    for (const f of now.values()) try { f(t); } catch (e) { setTimeout(() => { throw e; }); }
+  };
+  window.requestAnimationFrame = f => { queue.set(++id, f); if (!waiting) { waiting = true; real(frame); } return id; };
+  window.cancelAnimationFrame = i => { if (!queue.delete(i)) drop(i); };
+})()""".replace("FPS", str(FPS))
 GPU_JS = """() => {
   const gl = document.createElement('canvas').getContext('webgl2');
   const info = gl && gl.getExtension('WEBGL_debug_renderer_info');
@@ -74,8 +89,9 @@ class SiteBlocked(RuntimeError):
 
 
 class Window:
-    def __init__(self, pw, index=0, size=(1024, 720)):
+    def __init__(self, pw, index=0, size=(1024, 720), person=False):
         self.pw, self.index, self.port, self.size = pw, index, 9333 + index, size
+        self.person = person                                 # somebody plays in it, so draw every frame
 
     async def connect(self):
         profile = STATE / f"chrome_{self.index}"
@@ -99,6 +115,8 @@ class Window:
         ctx = self.browser.contexts[0]
         await ctx.add_init_script(HOOK)
         await ctx.add_init_script(NO_ANIMATION)
+        if not self.person:
+            await ctx.add_init_script(FEWER_FRAMES)
         self.page = ctx.pages[0] if ctx.pages else await ctx.new_page()
         await self.page.emulate_media(reduced_motion="reduce")   # for animations the page runs by script
         self.gpu = await self.page.evaluate(GPU_JS)

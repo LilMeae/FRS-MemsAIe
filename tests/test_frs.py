@@ -238,6 +238,24 @@ def test_ranked_and_account_buttons_are_never_clicked():
     assert not any(FORBIDDEN.search(t) for t in ("SINGLEPLAYER", "MULTIPLAYER", "START MATCH", "READY UP", "CREATE ROOM"))
 
 
+def test_bot_windows_draw_fewer_frames():
+    import subprocess
+    from playwright._impl._driver import compute_driver_executable
+    from frs_ai.browser import FEWER_FRAMES, FPS
+    js = """let next = [], n = 0, other = 0;
+      global.window = {requestAnimationFrame: f => next.push(f), cancelAnimationFrame: () => {}};
+      %s;
+      const loop = () => { n++; window.requestAnimationFrame(loop); };
+      window.requestAnimationFrame(loop);
+      window.cancelAnimationFrame(window.requestAnimationFrame(() => other++));
+      for (let t = 0; t < 10000; t += 1000 / 144) { const now = next; next = []; now.forEach(f => f(t)); }
+      console.log(n / 10, other);""" % FEWER_FRAMES
+    node = compute_driver_executable()
+    out = subprocess.run([node[0] if isinstance(node, tuple) else node, "-e", js], capture_output=True, text=True, timeout=30)
+    rate, other = map(float, out.stdout.split())
+    assert 0.8 * FPS <= rate <= 1.05 * FPS and other == 0, out.stderr
+
+
 def test_software_drawing_is_noticed():
     from frs_ai.browser import SOFTWARE
     assert SOFTWARE.search("ANGLE (Google, Vulkan 1.3.0 (SwiftShader Device), SwiftShader driver)") and SOFTWARE.search("no WebGL")
