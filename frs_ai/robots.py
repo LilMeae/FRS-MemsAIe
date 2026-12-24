@@ -9,8 +9,9 @@ POOL = [r for r in ALL if r["label"] not in BANNED]
 
 
 # What the robot special does, where it changes how to play. Measured in live matches; the game's own numbers
-# leave it out: it always gives the extended hopper size.
+# leave it out: it always gives one hopper size. The extended sizes, 85, 75 and 75, are in robots.json, set by request.
 FOLDED = {"1678": 55, "498": 42, "5460": 48}             # balls that fit until the special extends the hopper
+STOPS = {"1678": 77, "498": 67, "5460": 69}               # where the live game stopped filling the extended ones: as good as full
 TWO_SIDED = {"2910 V1", "5000"}         # collects on its left, and with the special on on its right
 BLOCKER = {"1323"}                      # raises a panel against shots; it folds again while the intake is down
 

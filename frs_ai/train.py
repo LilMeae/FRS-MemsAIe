@@ -269,7 +269,7 @@ def ppo(net, opt, trs, epochs=4, critic_only=False, hold=0.0):
             vl = torch.nn.functional.smooth_l1_loss(v, ret[mb])
             kl, loss = 0.0, 0.5 * vl
             if not critic_only:
-                ax, bt = net.dist(out)
+                ax, bt = net.dist(out, B["ego"][mb])
                 lr = net.logp(ax, bt, B["act"][mb]) - B["logp"][mb]
                 kl = (lr.exp() - 1 - lr).mean().item()
                 pg = -torch.min(lr.exp() * adv[mb], lr.exp().clamp(0.85, 1.15) * adv[mb]).mean()

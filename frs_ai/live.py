@@ -11,11 +11,12 @@ import torch
 
 from . import field as S
 from .model import build_obs
-from .robots import ALL, FOLDED, TWO_SIDED, features, special_kind
+from .robots import ALL, FOLDED, STOPS, TWO_SIDED, features, special_kind
 from .stats import STATUS, status
 
 BY_TEAM = {r["team"]: features(r) for r in ALL}
 LABEL = {r["team"]: r["label"] for r in ALL}
+BY_LABEL = {r["label"]: r for r in ALL}
 KIND = {r["team"]: special_kind(r) for r in ALL}
 SPILL = 4                                               # balls a hopper may briefly hold beyond its size
 
@@ -84,8 +85,10 @@ class Special:
             if mine:
                 self.on, self.wait = on, max(0, self.wait - 1)
             self.state[r["id"]] = r["special"] = on
-            if not on and LABEL.get(r["team"]) in FOLDED:
-                r["hopperCapacity"] = FOLDED[LABEL[r["team"]]]
+            label = LABEL.get(r["team"])
+            if label in FOLDED:
+                r["hopperCapacity"] = BY_LABEL[label]["capacity"] if on else FOLDED[label]
+                r["stops"] = STOPS[label] if on else FOLDED[label]
         return self.on
 
 
@@ -158,6 +161,9 @@ def view_to_obs(view, local_id, robot, special=False, device="cpu", stowed=False
                      torch.tensor([float(view["clock"])], device=d), p[None][..., [0, 2]], floor[None],
                      torch.zeros(1, 6, device=d), torch.full((1, 6), robot["speed"], device=d), which,
                      torch.tensor(features(robot) + [float(special)], device=d), stat, kind, many(extra))
+    mine = next(r for r in view["robots"] if r["id"] == local_id)
+    if mine.get("stops"):
+        ego[:, 8] = float((mine.get("hopperFuel") or 0) >= mine["stops"])
     return torch.cat([ego, torch.tensor([[float(stowed)] + special_kind(robot) + list(advice or [0.0] * S.ACT_DIM)], device=d)], 1), oth, grids
 
 

@@ -613,13 +613,38 @@ def test_an_extendable_hopper_counts_as_small_until_the_special_extends_it():
     v = with_robots("1678", "498", "254", hopperFuel=55)
     v["robots"][1]["hopperFuel"] = 60                        # an opponent holding this much must have extended his
     ego, oth, _ = live.view_to_obs(v, 0, me, s.see(v, 0))
-    assert [r["hopperCapacity"] for r in v["robots"]] == [55, 67, 72] and [r["special"] for r in v["robots"]] == [False, True, False]
+    assert [r["hopperCapacity"] for r in v["robots"]] == [55, 75, 72] and [r["special"] for r in v["robots"]] == [False, True, False]
     assert ego[0, 6] == 1 and ego[0, 8] == 1 and ego[0, KIND:KIND + 3].tolist() == [1, 0, 0]
     assert sorted(o[-4:].tolist() for o in oth[0] if o[0]) == [[0, 0, 0, 0], [1, 1, 0, 0]]
     s.press(True)
     v = with_robots("1678", hopperFuel=55)
     ego = live.view_to_obs(v, 0, me, s.see(v, 0))[0]
-    assert v["robots"][0]["hopperCapacity"] == 77 and ego[0, 8] == 0
+    assert v["robots"][0]["hopperCapacity"] == 85 and ego[0, 8] == 0
+    v = with_robots("1678", hopperFuel=77)                   # the live game lets it hold no more
+    ego = live.view_to_obs(v, 0, me, s.see(v, 0))[0]
+    assert ego[0, 6] == pytest.approx(77 / 85) and ego[0, 8] == 1
+
+
+@pytest.mark.parametrize("label, most", [("1678", 77), ("498", 67), ("5460", 69)])
+def test_driver_takes_home_what_the_live_game_lets_it_hold(label, most):
+    for held, home in ((most, True), (most - 15, False)):
+        v = with_robots(label, pos=[0.0, 0, 0.0], hopperFuel=held)
+        v["hubs"]["blue"]["active"], v["phase"], v["clock"] = False, "gap", 2.0
+        v["fuel"].update(pos=[1.5, .075, 0.0] * 30, where=[0] * 30, count=30)
+        s = live.Special()
+        s.on = True
+        s.see(v, 0)
+        assert (Driver(robot(label)).act(v, v["robots"][0])[0] < 0) == home
+
+
+def test_exploring_is_quieter_while_the_driver_shoots():
+    from frs_ai import model as M
+    net, ego = M.Policy(), torch.zeros(2, M.EGO)
+    ego[1, M.EGO - 10 + 4] = 1                               # the driver's Score button
+    std = net.dist(torch.zeros(2, 10), ego)[0].stddev
+    assert torch.allclose(std[1], std[0] * M.QUIET)
+    net.follows.fill_(0)                                     # older models were trained without this
+    assert torch.equal(*net.dist(torch.zeros(2, 10), ego)[0].stddev)
 
 
 def test_two_sided_robots_collect_where_their_intake_is_out():
@@ -673,7 +698,7 @@ def test_older_recordings_get_the_real_hopper_size():
     assert torch.allclose(now[:, 6] * 42, ego[:, 7] * 50) and now[3, 8] == 1 and now[0, M.KIND:M.KIND + 3].tolist() == [1, 0, 0]
     ego[4, 7] = 60 / 50                                      # more than fits when folded: it was extended
     now = M.real_hopper(M.upgrade_ego(ego), act)
-    assert now[:, M.SPECIAL].all() and now[4, 6] == pytest.approx(60 / 67) and torch.equal(M.real_hopper(now, act), now)
+    assert now[:, M.SPECIAL].all() and now[4, 6] == pytest.approx(60 / 75) and torch.equal(M.real_hopper(now, act), now)
 
 
 def test_missed_presses_are_corrected_by_the_load():

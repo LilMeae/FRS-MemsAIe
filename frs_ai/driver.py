@@ -131,6 +131,7 @@ class Driver:
         x, z = -side * me["pos"][0], -side * me["pos"][2]
         yaw = facing(me) + (math.pi if side > 0 else 0)
         hop, cap = me["hopperFuel"] or 0, me["hopperCapacity"] or 47
+        full = hop >= 0.95 * min(cap, me.get("stops") or cap)
         active, clock, phase = view["hubs"][me["alliance"]]["active"], view["clock"] or 0, view["phase"]
         early = not active and phase.startswith("shift") and clock <= EARLY      # shifts alternate, so ours is next
         active = active or early
@@ -156,7 +157,7 @@ class Driver:
         home_in = math.dist(place, (x, z)) / (CRUISE * self.robot["speed"]) * (1 if at_home else DETOUR)
         last_call = left < home_in + SETTLE + hop / max(1.0, self.robot["fire"]) + 1    # shoot now or keep them
         self.pause = max(0, self.pause - 1)
-        self.clearing = (active and hop < 0.95 * cap and
+        self.clearing = (active and not full and
                          self.judge(f, (apart < 1.5).sum(1), ours, x, z, hop, cap, left))
         stocking = not active and phase.startswith("shift") and clock > TRIP + cap / FILL
         self.passing = stocking and not at_home and not self.pause and hop > 0 and (self.passing or hop >= 0.75 * cap)
@@ -175,7 +176,7 @@ class Driver:
                                                (last_call and hop > min(5, 0.2 * cap)))
         if self.dry > JAMMED and hop < 0.3 * cap:               # it would wait here for the rest of the shift
             self.firing = False
-        home = self.firing or (hop >= max(1, 0.95 * cap) and not sweep and not stocking)
+        home = self.firing or (full and hop >= 1 and not sweep and not stocking)
         if home or len(f) == 0:
             tx, tz = place
         else:

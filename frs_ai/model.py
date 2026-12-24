@@ -14,7 +14,7 @@ import torch.nn as nn
 import torch.nn.functional as F
 
 from . import field as S
-from .robots import ALL, FOLDED, features, from_stats, special_kind
+from .robots import ALL, FOLDED, STOPS, features, from_stats, special_kind
 from .stats import STATUS
 
 STATE, STATS = 28, len(features(ALL[0]))
@@ -112,6 +112,9 @@ def grid(x, y, cx, cy, w):
 # How sure a model that follows the driver starts out, before the sigmoid: a button the driver presses is let go in 1 of
 # 90 decisions, one it leaves alone is tried in 1 of 250. The special is a switch, so a stray press lasts: 1 in 1100.
 PRESS, LEAVE, LEAVE_SPECIAL = 4.5, S.RARELY, -7.0
+# Random stick movement stops turrets from locking on. In live matches 1323, 5460, 1690 and 1360 scored 25 to 40% more
+# with this share of it left while the driver shoots.
+QUIET = 0.25
 
 
 def suggested(ego):
@@ -165,14 +168,16 @@ class Policy(nn.Module):
         g = self.cnn(torch.log1p(grids.float() / 16))
         return self.trunk(torch.cat([g, e, mean, mx], -1))
 
-    def dist(self, out):
+    def dist(self, out, ego):
         std = self.log_std.clamp(-2.5, 0.3).exp()
+        shooting = self.follows * (ego[..., S.BUTTONS.index("score") + S.N_AXES - S.ACT_DIM] > 0.5)
+        std = std * (1 - (1 - QUIET) * shooting)[..., None]
         return (torch.distributions.Normal(torch.tanh(out[..., :3]), std),
                 torch.distributions.Bernoulli(logits=out[..., 3:].clamp(-8, 8)))
 
     def act(self, ego, oth, grids, greedy=False):
         out, v = self(ego, oth, grids)
-        ax, bt = self.dist(out)
+        ax, bt = self.dist(out, ego)
         if greedy:
             return torch.cat([ax.mean, (bt.logits > 0).float()], -1), None, v
         a = torch.cat([ax.sample(), bt.sample()], -1)
@@ -218,7 +223,8 @@ def real_hopper(ego, act):
         on = on != (down[i] and not (i and down[i - 1]))     # a new press switches it for the next decision
     ego[:, SPECIAL] = torch.tensor(flags, dtype=ego.dtype)
     cap = torch.where(ego[:, SPECIAL] > 0.5, float(robot["capacity"]), float(fold))
-    ego[:, 6], ego[:, 8] = held / cap, (held >= cap - 1e-3).to(ego.dtype)
+    stops = torch.where(ego[:, SPECIAL] > 0.5, float(STOPS[robot["label"]]), float(fold))
+    ego[:, 6], ego[:, 8] = held / cap, (held >= stops - 1e-3).to(ego.dtype)
     return ego
 
 
