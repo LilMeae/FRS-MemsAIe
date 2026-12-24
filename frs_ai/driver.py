@@ -35,7 +35,24 @@ JAMMED = 15                             # decisions without a shot after which t
 SWAP = 2.0                              # turn (radians) from which a robot with two intakes uses the other one instead
 LANES = (1.55, 3.4)                      # ways past the hub, metres to either side: the wide one, and the narrow one at the wall
 BESIDE = 1.3                            # this close to the hub line there is no room to change lanes
+NEAR, FAR, WIDEST = 2.1, 3.0, math.radians(50)   # where to stop and shoot: metres from the hub, and how far round to its side
+APART, TOUCHING = 1.2, 0.9              # metres to keep from teammates who shoot; once in place, only make room below this
+EARLY, SHIFT = 2.0, 25.0                # shots land this much later, so begin before the hub opens; seconds a shift lasts
 TOWER = (-6.5, -1.0, 1.4)               # at our wall: where it begins, and from side to side, with room for a robot
+
+
+def spot(x, z, mates=(), apart=APART):
+    """The nearest place around the hub to stop and shoot from, if possible clear of these teammates."""
+    away, side = math.hypot(x + S.HUB_X, z), math.atan2(z, -(x + S.HUB_X))
+    best = None
+    for a in [max(-WIDEST, min(WIDEST, side))] + [WIDEST * i / 5 for i in range(-5, 6)]:
+        r = max(NEAR, min(FAR, away))
+        p = max(TOWER[0] + 0.4, -S.HUB_X - r * math.cos(a)), r * math.sin(a)
+        d = math.dist(p, (x, z))
+        taken = any(math.dist(p, m) < apart for m in mates)
+        if best is None or (taken, d) < best[0]:
+            best = (taken, d), p
+    return best[1]
 
 
 def pace(robot):
@@ -97,7 +114,7 @@ class Driver:
             load = max(1, min(n, int(cap - hop)))
             density = np.sort(near)[-load:].mean() / 9       # crowd counts the 3 x 3 metres around each ball
             return rate(self.robot, hop, cap - hop, n, density, math.hypot(best[0] - x, best[1] - z),
-                        math.hypot(best[0] + S.HUB_X + 2.3, best[1]), at_home, left, sweep)
+                        math.dist(best, spot(*best)), at_home, left, sweep)
         stop, sweep, out = option(ours, True), option(ours, True, True), option(~ours, False)
         self.sweeping = sweep * (SWITCH if self.sweeping else 1 / SWITCH) > stop
         home = max(stop, sweep)
@@ -115,6 +132,14 @@ class Driver:
         yaw = facing(me) + (math.pi if side > 0 else 0)
         hop, cap = me["hopperFuel"] or 0, me["hopperCapacity"] or 47
         active, clock, phase = view["hubs"][me["alliance"]]["active"], view["clock"] or 0, view["phase"]
+        early = not active and phase.startswith("shift") and clock <= EARLY      # shifts alternate, so ours is next
+        active = active or early
+        mates = [(-side * r["pos"][0], -side * r["pos"][2], r["id"]) for r in view.get("robots", ())
+                 if r["alliance"] == me["alliance"] and r["id"] != me["id"]]
+        # Teammates nearer to a shooting spot than this robot go first; at the same distance, the lower number does.
+        turn = lambda a, b, i: (round(2 * math.dist((a, b), spot(a, b))), i)
+        mine = turn(x, z, me.get("id", 0))
+        place = spot(x, z, [(a, b) for a, b, i in mates if turn(a, b, i) < mine], APART if mine[0] else TOUCHING)
         p = np.asarray(view["fuel"]["pos"], np.float32).reshape(-1, 3)
         w = np.asarray(view["fuel"]["where"])
         f = -side * p[(w <= 1) & (p[:, 1] < 0.2)][:, [0, 2]]
@@ -127,8 +152,8 @@ class Driver:
         apart = np.abs(f[:, None] - f[None]).max(-1)
 
         ours, at_home = f[:, 0] < EDGE, x < EDGE
-        left = clock + 30 if phase == "shift4" else clock      # the hub stays active into the endgame
-        home_in = math.hypot(x + S.HUB_X + 2.3, z) / (CRUISE * self.robot["speed"]) * (1 if at_home else DETOUR)
+        left = clock + (SHIFT if early else 30 if phase == "shift4" else 0)      # the hub stays active into the endgame
+        home_in = math.dist(place, (x, z)) / (CRUISE * self.robot["speed"]) * (1 if at_home else DETOUR)
         last_call = left < home_in + SETTLE + hop / max(1.0, self.robot["fire"]) + 1    # shoot now or keep them
         self.pause = max(0, self.pause - 1)
         self.clearing = (active and hop < 0.95 * cap and
@@ -152,7 +177,7 @@ class Driver:
             self.firing = False
         home = self.firing or (hop >= max(1, 0.95 * cap) and not sweep and not stocking)
         if home or len(f) == 0:
-            tx, tz = -S.HUB_X - 2.3, max(-1.0, min(1.0, z))
+            tx, tz = place
         else:
             d = np.hypot(f[:, 0] - x, f[:, 1] - z)
             near = (apart < 0.5).sum(1)

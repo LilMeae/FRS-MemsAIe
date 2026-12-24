@@ -543,6 +543,44 @@ def test_a_short_shift_still_allows_a_smaller_load():
     assert not d.clearing                                    # one ball is not worth the rest of the shift
 
 
+def full(places, phase="shift1", active=True, clock=20.0, label="254"):
+    """A view with a full robot of one alliance at each of these places."""
+    bot = robot(label)
+    rs = [{"id": i, "team": bot["team"], "alliance": "blue", "pos": [x, 0, z], "quat": [0, 0, 0, 1], "hopperFuel": 60, "hopperCapacity": 60, "special": True}
+          for i, (x, z) in enumerate(places)]
+    return {"hubs": {"blue": {"active": active}}, "clock": clock, "phase": phase, "fuel": {"pos": [], "where": []}, "robots": rs}
+
+
+@pytest.mark.parametrize("start", [(3.0, 0.1), (0.0, -3.0), (-3.6, 1.55), (-4.6, -3.5), (-5.2, 2.0), (-7.8, 3.0), (-7.7, -3.0), (-5.9, 0.0)])
+def test_driver_stops_and_shoots_from_the_side_it_comes_from(start):
+    from frs_ai import field as S
+    d, (x, z), shots = Driver(robot("254")), start, 0
+    for _ in range(150):                                     # 15 seconds, at up to 4 m/s
+        v = full([(x, z)])
+        a = d.act(v, v["robots"][0])
+        shots = shots + 1 if a[4] else 0
+        x, z = x + 0.4 * a[0], z + 0.4 * a[1]
+    away = math.hypot(x + S.HUB_X, z)
+    assert shots > 40 and x < S.ZONE_DEPTH - S.HALF_X - 0.4 and 1.9 < away < 3.3
+    if abs(start[1]) > 1:                                    # not round to the front first
+        assert z * start[1] > 0 and abs(z) > 1
+
+
+def test_teammates_shoot_from_different_spots():
+    d, at = [Driver(robot("254")) for _ in range(3)], [(-2.0, 1.5), (-1.2, 1.5), (-0.4, 1.6)]
+    for _ in range(150):
+        v = full(at)
+        moves = [d[i].act(v, v["robots"][i]) for i in range(3)]
+        at = [(x + 0.4 * a[0], z + 0.4 * a[1]) for (x, z), a in zip(at, moves)]
+    assert all(a[4] for a in moves) and min(math.dist(at[i], at[j]) for i, j in ((0, 1), (0, 2), (1, 2))) > 0.8
+
+
+def test_driver_starts_shooting_just_before_its_hub_opens():
+    shoots = lambda **k: Driver(robot("254")).act(v := full([(-5.9, 0.0)], **k), v["robots"][0])[4]
+    assert shoots(active=False, clock=1.9) and shoots(phase="shift4", active=False, clock=0.5)
+    assert not shoots(active=False, clock=2.5) and not shoots(phase="gap", active=False, clock=1.0)
+
+
 def test_driver_gets_out_from_beside_the_tower():
     v = view()
     v["robots"][0].update(pos=[-7.7, 0, 1.0], vel=[0, 0, 0], hopperFuel=34, hopperCapacity=38)
