@@ -24,6 +24,16 @@ def pick():
     return random.choice(POOL)
 
 
+def deal(left):
+    """The next robot from `left`, a list of labels that is changed here. It is refilled in a new random order,
+    so every robot has a turn before any comes back."""
+    pool = {r["label"]: r for r in POOL}
+    left[:] = [x for x in left if x in pool]                 # a saved list may name robots that have since been left out
+    if not left:
+        left.extend(random.sample(list(pool), len(pool)))
+    return pool[left.pop()]
+
+
 def features(r):
     return [r["speed"] / 5, r["accel"] / 10, r["push"] / 150, r["fire"] / 30, r["intake"] / 50,
             r["capacity"] / 100, r["shoot_on_move"], float(r["turret"]),

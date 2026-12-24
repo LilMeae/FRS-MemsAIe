@@ -320,11 +320,22 @@ def test_wipe_moves_or_deletes_only_after_checks(monkeypatch, tmp_path):
     assert not left() and len(list(kept.iterdir())) == 4  # earlier archives survive
 
 
+def test_every_robot_has_a_turn_before_any_repeats():
+    from frs_ai.robots import POOL, deal
+
+    names, left = sorted(r["label"] for r in POOL), []
+    first, second = ([deal(left)["label"] for _ in POOL] for _ in range(2))
+    assert sorted(first) == sorted(second) == names and first != second
+    left[:] = ["2056 V1", "254"]                             # saved before a robot was left out of the pool
+    assert deal(left)["label"] == "254" and deal(left)["label"] in names and len(left) == len(names) - 1
+
+
 def test_every_window_plays_in_every_round(monkeypatch, tmp_path):
     """Windows left over from a room match play another one, or a solo match for the solo model."""
     import asyncio
     import torch
     from frs_ai import train
+    from frs_ai.robots import POOL
 
     assert [train.share(n, 6) for n in range(2, 7)] == [[2, 4], [3, 3], [4, 2], [5, 1], [6]]
     assert train.share(2, 2) == [2] and train.share(3, 4) == [3, 1] and train.share(2, 5) == [2, 3]
@@ -363,6 +374,8 @@ def test_every_window_plays_in_every_round(monkeypatch, tmp_path):
     assert learned == [[True] * 6, [False] * 5, [True] * 7]  # the extra solo match went to the solo model
     log = [json.loads(x) for x in (tmp_path / "log.jsonl").read_text().splitlines()]
     assert [x["teams"] for x in log if "teams" in x] == ["3v2 + solo"]
+    for name, turns in (("solo", 13), ("unified", 1)):       # a room takes one turn; the turns are saved with the model
+        assert len(train.Learner(name).st["robots"]) == len(POOL) - turns
 
     played.clear(); learned.clear(); rooms.clear()
     broken.add(0)                                            # the first room does not open: its windows play solo

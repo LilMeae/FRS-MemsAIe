@@ -22,7 +22,7 @@ from .browser import SiteBlocked, Window
 from .driver import Driver
 from .model import GW, KINDS, OTHER, SPECIAL, STATE, STATS, Policy, real_hopper, upgrade_ego, upgrade_net, widen_to
 from .paths import RUNS
-from .robots import ALL, BLOCKER, FOLDED, SPECIALS, TWO_SIDED, from_stats, pick
+from .robots import ALL, BLOCKER, FOLDED, SPECIALS, TWO_SIDED, deal, from_stats, pick
 from .stats import Tracker, record
 
 HZ = 10.0
@@ -439,8 +439,9 @@ class Learner:
     def __init__(self, name, fresh=False):
         self.name, self.path = name, RUNS / f"{name}.pt"
         self.net, self.opt = Policy().to(DEV), None
+        # robots: those still to come before any plays again; see deal()
         # usual: each robot's [matches, average score]; warm: updates left that only train the critic
-        self.st = {"matches": 0, "updates": 0, "best": -1e9, "usual": {}, "warm": 2, "scheme": SCHEME, "lessons": 0}
+        self.st = {"matches": 0, "updates": 0, "best": -1e9, "usual": {}, "warm": 2, "scheme": SCHEME, "lessons": 0, "robots": []}
         self.opt = torch.optim.Adam(self.net.parameters(), lr=1e-4, eps=1e-5)
         self.knows_still = True
         self.loaded = self.path.exists() and not fresh
@@ -537,12 +538,12 @@ async def main(a):
 
     usable = lambda rs: [r for r in rs if r and len(r[0].get("rew", [])) > 100]
 
-    async def solo_round(wins, net, driver=lambda: None, robots=(), **how):
+    async def solo_round(wins, net, turns, driver=lambda: None, robots=(), **how):
         return usable(await asyncio.gather(*(
-            safe(w, play(w, net, a.robot or (robots[i] if i < len(robots) else pick()), a.seconds, driver(), **how)) for i, w in enumerate(wins))))
+            safe(w, play(w, net, a.robot or (robots[i] if i < len(robots) else deal(turns)), a.seconds, driver(), **how)) for i, w in enumerate(wins))))
 
-    async def room_match(wins, net, opening, driver, robot, **how):
-        bots = mirror(len(wins), a.robot or robot)
+    async def room_match(wins, net, turns, opening, driver, robot, **how):
+        bots = mirror(len(wins), a.robot or robot or deal(turns))
         async with opening:                                  # one room at a time, to go easy on the site
             code = await wins[0].host_room(bots[0])
             for w, b in zip(wins[1:], bots[1:]):             # one at a time, so teams fill evenly
@@ -551,23 +552,24 @@ async def main(a):
         return usable(await asyncio.gather(*(
             safe(w, play(w, net, b, a.seconds, driver(), mode="private_room", **how)) for w, b in zip(wins, bots))))
 
-    async def room_round(wins, net, alone, n, driver=lambda: None, robot=None, **how):
+    async def room_round(wins, L, single, n, driver=lambda: None, robot=None, **how):
         """Room matches in every window. Returns (the room matches, the solo matches).
 
-        A window left over, or whose room did not open, plays a solo match with the network `alone`.
+        A window left over, or whose room did not open, plays a solo match as the model `single`.
         """
+        net, alone = L.actor(), single.actor()
         rooms, solos, opening, at = [], [], asyncio.Lock(), 0
 
         async def match(some):
             if len(some) > 1:
                 try:
-                    rooms.append(await room_match(some, net, opening, driver, robot, **how))
+                    rooms.append(await room_match(some, net, L.st["robots"], opening, driver, robot, **how))
                     return
                 except SiteBlocked:
                     raise
                 except Exception as e:
                     say({"windows": [w.index for w in some], "room": "did not open, so these play solo", "error": repr(e)[:300]})
-            solos.extend(await solo_round(some, alone, driver, **how))
+            solos.extend(await solo_round(some, alone, single.st["robots"], driver, **how))
         jobs = []
         for size in share(n, len(wins)):
             jobs.append(match(wins[at:at + size]))
@@ -664,11 +666,10 @@ async def main(a):
                 # Up to half the windows show robots whose special matters, a different one each time.
                 some = [SPECIALS[(k * max(1, len(wins) // 2) + i) % len(SPECIALS)] for i in range(max(1, len(wins) // 2))]
                 if L is solo:
-                    rooms, solos = [], await solo_round(wins, L.actor(), Driver, some)
+                    rooms, solos = [], await solo_round(wins, L.actor(), L.st["robots"], Driver, some)
                     saved += [t for t, _ in solos]
                 else:
-                    net = L.actor()
-                    rooms, solos = await room_round(wins, net, net, sizes[-1 - k % len(sizes)], Driver, SPECIALS[2 * k % len(SPECIALS)] if k % 2 == 0 else None)
+                    rooms, solos = await room_round(wins, L, L, sizes[-1 - k % len(sizes)], Driver, SPECIALS[2 * k % len(SPECIALS)] if k % 2 == 0 else None)
                     saved += [t for got in rooms for t, _ in got]
                     solo_demos += [t for t, _ in solos]
                     if solos and (RUNS / "demos.pt").exists():     # else the solo model would take these few for a whole set
@@ -699,11 +700,10 @@ async def main(a):
             for k in range(L.st["lessons"], LESSONS):
                 if stopping() or not await windows_ready(wins):
                     return
-                net = L.actor()
                 if L is solo:
-                    rooms, solos = [], await solo_round(wins, net, Driver, teach=True)
+                    rooms, solos = [], await solo_round(wins, L.actor(), L.st["robots"], Driver, teach=True)
                 else:
-                    rooms, solos = await room_round(wins, net, net, sizes[-1 - k % len(sizes)], Driver, teach=True)
+                    rooms, solos = await room_round(wins, L, L, sizes[-1 - k % len(sizes)], Driver, teach=True)
                 got = sum(rooms, []) + solos
                 if not got:
                     continue
@@ -728,11 +728,11 @@ async def main(a):
             rooms, solos, extra = [], [], 0
             try:
                 if L is solo:
-                    solos = await solo_round(wins, net)
+                    solos = await solo_round(wins, net, L.st["robots"])
                     if solos:                                # its network has not changed since those were played
                         solos, waiting = solos + waiting, []
                 else:
-                    rooms, solos = await room_round(wins, net, solo.actor() if a.mode == "both" else net, sizes[L.st["updates"] % len(sizes)])
+                    rooms, solos = await room_round(wins, L, solo if a.mode == "both" else L, sizes[L.st["updates"] % len(sizes)])
                     extra = len(solos)
                     if a.mode == "both":
                         solos, waiting = [], waiting + solos
