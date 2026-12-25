@@ -16,6 +16,8 @@
 | `frs_ai/replay.py` | Reads `.frcreplay` files and works out the drivers' inputs |
 | `frs_ai/human.py` | Matches by people: converting, recording, loading |
 | `frs_ai/driver.py` | Hand-written driver whose suggestion the models build on |
+| `frs_ai/advanced.py` | A stronger hand-written driver, only for `--model advanced`. Training must not use it |
+| `frs_ai/hardcoded.py` | Plays either driver alone, without a model; must not import PyTorch |
 | `frs_ai/robots.py`, `robots.json` | Robot list, stats and the banned robot |
 | `frs_ai/field.py` | Field measurements, match phases, list of actions |
 | `frs_ai/paths.py` | Folders and finding Chrome |

@@ -88,7 +88,7 @@ Plays one singleplayer match.
 | Option | Default | Meaning |
 |---|---|---|
 | `--robot NAME` | random | For example `254` or `"2910 V2"` |
-| `--model NAME` | the robot's specialist, then `solo_best`, then `solo` | Use exactly `solo_best`, `solo` or `unified` |
+| `--model NAME` | the robot's specialist, then `solo_best`, then `solo` | Use exactly `solo_best`, `solo` or `unified`; or `driver` or `advanced` for a hand-written driver alone, without AI |
 | `--seconds S` | 175 | Longest match |
 
 ## join CODE
@@ -99,7 +99,7 @@ Brings bots into a private room you created. They ready up and wait; you start t
 |---|---|---|
 | `--bots N` | 1 | 1-5 |
 | `--robot NAME ...` | one random robot | One name for every bot, or one per bot: `--bots 2 --robot 254 1690` |
-| `--model NAME` | the robot's specialist, then `unified`, then `solo` | Use exactly `unified`, `solo` or `solo_best` |
+| `--model NAME` | the robot's specialist, then `unified`, then `solo` | Use exactly `unified`, `solo` or `solo_best`; or `driver` or `advanced` for a hand-written driver alone, without AI |
 | `--wait S` | 900 | How long to wait for you to start |
 
 The game decides which alliance each bot joins.

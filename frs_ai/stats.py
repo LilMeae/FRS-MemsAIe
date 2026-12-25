@@ -1,6 +1,7 @@
 """Match statistics: what every robot did, worked out from the live game state. No torch, no network."""
 from __future__ import annotations
 
+import asyncio
 import json
 import math
 import re
@@ -9,6 +10,38 @@ import time
 import numpy as np
 
 from .field import HALF_X, PHASES, ZONE_DEPTH
+
+HZ = 10.0                                                    # decisions a second
+
+
+class Pace:
+    """Holds a loop to HZ on average. Windows wakes a sleeper late, so aim at fixed times, not fixed waits."""
+
+    def __init__(self, hz=HZ):
+        self.step, self.next = 1 / hz, time.perf_counter()
+
+    async def wait(self):
+        now = time.perf_counter()
+        self.next = max(self.next + self.step, now)          # after a slow decision, go on from here: no rush to catch up
+        await asyncio.sleep(self.next - now)
+
+
+def total(view, al):
+    return float((view["score"].get(al) or {}).get("total") or 0)
+
+
+def rough(before, after):
+    """How suddenly the robot changed its movement in one decision, in m/s. Slowing down does not count.
+
+    Speeding up, swerving and shaking do. Braking is left out, so that stopping to shoot is never punished.
+    """
+    return max(0.0, math.dist(before, after) - max(0.0, math.hypot(*before) - math.hypot(*after)))
+
+
+def play_row(i, model, room):
+    """A match from `play` or `join`, as a line for matches.jsonl."""
+    return {"kind": "play", "model": model, "room": room,
+            **{k: i.get(k) for k in ("robot", "alliance", "score", "fire_speed", "fire_rough", "special", "stow", "hz")}, **i.get("stats", {})}
 
 # What a robot is doing. Robots name their states differently, so go by the words in the name.
 DOING = (("shooting", r"SHOOT|SCOR|FIR|DUMP|UNLOAD"), ("aiming", r"AIM|SPIN|PREP|REV|TRACK"),

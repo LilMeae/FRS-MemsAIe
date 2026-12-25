@@ -22,9 +22,8 @@ from .driver import Driver
 from .model import GW, OTHER, STATE, STATS, Policy, real_hopper, suggested, upgrade_ego, upgrade_net, widen_to
 from .paths import RUNS
 from .robots import BLOCKER, TWO_SIDED, deal, from_stats, pick
-from .stats import Tracker, record
+from .stats import HZ, Pace, Tracker, record, rough, total
 
-HZ = 10.0
 GAMMA, LAM = 0.9985, 0.98                                    # a reward 46 seconds away counts half
 HOLD, ZONE = 0.15, 0.10                                     # in points; see worth()
 MOVE_COST, ROUGH_COST = 1.0, 0.3                            # in points; see unsteady(). Much more for roughness and
@@ -35,30 +34,6 @@ LR, CRITIC_LR, CRITIC_EPOCHS = 1e-4, 5e-4, 15               # the critic's are f
 HOLD_ON, FADE = 0.02, 100                                   # pull back towards the driver, halved every FADE updates
 SCHEME = 4                                                  # raise this when rewards change
 DEV = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-
-
-class Pace:
-    """Holds a loop to HZ on average. Windows wakes a sleeper late, so aim at fixed times, not fixed waits."""
-
-    def __init__(self, hz=HZ):
-        self.step, self.next = 1 / hz, time.perf_counter()
-
-    async def wait(self):
-        now = time.perf_counter()
-        self.next = max(self.next + self.step, now)          # after a slow decision, go on from here: no rush to catch up
-        await asyncio.sleep(self.next - now)
-
-
-def total(view, al):
-    return float((view["score"].get(al) or {}).get("total") or 0)
-
-
-def rough(before, after):
-    """How suddenly the robot changed its movement in one decision, in m/s. Slowing down does not count.
-
-    Speeding up, swerving and shaking do. Braking is left out, so that stopping to shoot is never punished.
-    """
-    return max(0.0, math.dist(before, after) - max(0.0, math.hypot(*before) - math.hypot(*after)))
 
 
 def unsteady(before, after, robot):

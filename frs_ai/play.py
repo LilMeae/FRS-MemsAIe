@@ -7,7 +7,7 @@ from playwright.async_api import async_playwright
 from .browser import Window
 from .model import Policy, upgrade_net
 from .paths import RUNS
-from .stats import record
+from .stats import play_row, record
 from .train import play, special_name
 
 FIRST_WINDOW = 10                       # well clear of the training windows, so both can run at once
@@ -27,8 +27,7 @@ def load(names, robot, exact=False):
 
 
 def keep(i, model, room):
-    record(RUNS / "matches.jsonl", {"kind": "play", "model": model.removesuffix(".pt"), "room": room,
-                                    **{k: i.get(k) for k in ("robot", "alliance", "score", "fire_speed", "fire_rough", "special", "stow", "hz")}, **i.get("stats", {})})
+    record(RUNS / "matches.jsonl", play_row(i, model.removesuffix(".pt"), room))
 
 
 async def solo(names, robot, seconds, exact=False):

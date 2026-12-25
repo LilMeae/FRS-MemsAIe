@@ -47,6 +47,19 @@ Create a private room on frsim.com, then bring bots in with its code:
 
 They pick a robot, ready up and wait for you to start. This works while training is running.
 
+## Play without AI
+
+Two hand-written drivers play by fixed rules, with no network and nothing to train first: `--model driver`, the one the models build on, and `--model advanced`, which also plows, defends and shoots on its way out. Training never sees the advanced one. See [How it works](docs/how-it-works.md#the-advanced-driver).
+
+```powershell
+.\frs-ai play --model advanced --robot 254
+```
+```powershell
+.\frs-ai join ABCD --bots 3 --model advanced
+```
+
+If that is all you want, `setup.ps1 -DriverOnly` skips the PyTorch download.
+
 ## Commands
 
 | Command | What it does |

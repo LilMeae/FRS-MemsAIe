@@ -14,6 +14,8 @@ from pathlib import Path
 from .paths import REPLAYS, ROOT, RUNS, chrome
 from .robots import ALL, BANNED, BENCHED, POOL, pick
 
+HARDCODED = ("driver", "advanced")        # played by hardcoded.py, without a model
+
 LOCK_PORT = 9332                        # held while training runs; the system frees it even after a crash
 
 
@@ -223,17 +225,23 @@ def cmd_status(a):
 
 
 def cmd_play(a):
+    if a.model in HARDCODED:
+        from . import hardcoded                              # not play.py: this one needs no PyTorch
+        return asyncio.run(hardcoded.solo(a.robot or pick(), a.seconds, a.model))
     from .play import solo
     asyncio.run(solo([a.model] if a.model else ["solo_best", "solo"], a.robot or pick(), a.seconds, bool(a.model)))
 
 
 def cmd_join(a):
-    from .play import join
     # Bots brought together are mirrors, like in training, unless you name each robot.
     names = a.robot or [pick()]
     if len(names) not in (1, a.bots):
         raise SystemExit(f"Name one robot for everyone, or exactly {a.bots}.")
     bots = names * a.bots if len(names) == 1 else names
+    if a.model in HARDCODED:
+        from . import hardcoded
+        return asyncio.run(hardcoded.join(a.code, bots, a.wait, a.model))
+    from .play import join
     asyncio.run(join([a.model] if a.model else ["unified", "solo"], a.code, bots, a.wait, bool(a.model)))
 
 
@@ -316,11 +324,15 @@ def cmd_robots(a):
 
 
 def cmd_check(a):
-    import torch
-    exe, gpu = chrome(), torch.cuda.is_available()
+    try:
+        import torch
+    except ImportError:
+        torch = None
+    exe, gpu = chrome(), torch and torch.cuda.is_available()
     print("Python  ", sys.version.split()[0])
-    print("PyTorch ", torch.__version__)
-    print("GPU     ", torch.cuda.get_device_name() if gpu else "none (training works, updates are slower)")
+    print("PyTorch ", torch.__version__ if torch else "not installed: only `--model driver` and `--model advanced` work")
+    if torch:
+        print("GPU     ", torch.cuda.get_device_name() if gpu else "none (training works, updates are slower)")
     print("Chrome  ", exe or "NOT FOUND: install Google Chrome, or set FRS_CHROME to its path")
     print("Models  ", ", ".join(sorted(p.name for p in RUNS.glob("*.pt") if not p.name.endswith("demos.pt"))) or "none yet; `frs-ai train` makes them")
     print("Folder  ", ROOT)
@@ -358,13 +370,13 @@ def parser():
     s.add_argument("--no-open", action="store_true", help="only write runs/dashboard.html")
     s = add("play", cmd_play, "watch the AI play one singleplayer match")
     s.add_argument("--robot", type=robot, help='for example 254 or "2910 V2" (default: random)')
-    s.add_argument("--model", choices=("solo_best", "solo", "unified"), help="default: this robot's own model, then solo_best, then solo")
+    s.add_argument("--model", choices=("solo_best", "solo", "unified", *HARDCODED), help="driver or advanced: a hand-written driver alone, no AI. Default: this robot's own model, then solo_best, then solo")
     s.add_argument("--seconds", type=float, default=175, help="longest match, in seconds")
     s = add("join", cmd_join, "bring AI bots into your private room")
     s.add_argument("code", type=room_code, help="the room's 4-character code")
     s.add_argument("--bots", type=count(1, 5), default=1, help="how many bots, 1-5 (default 1)")
     s.add_argument("--robot", type=robot, nargs="+", help="one robot for every bot, or one per bot (default: one random robot)")
-    s.add_argument("--model", choices=("unified", "solo_best", "solo"), help="default: each robot's own model, then unified")
+    s.add_argument("--model", choices=("unified", "solo_best", "solo", *HARDCODED), help="driver or advanced: a hand-written driver alone, no AI. Default: each robot's own model, then unified")
     s.add_argument("--wait", type=float, default=900, help="seconds to wait for you to start (default 900)")
     add("robots", cmd_robots, "list the robots and their stats")
     return p

@@ -7,10 +7,7 @@ from __future__ import annotations
 
 import math
 
-import torch
-
 from . import field as S
-from .model import build_obs
 from .robots import ALL, FOLDED, STOPS, TWO_SIDED, features, special_kind
 from .stats import STATUS, status
 
@@ -125,6 +122,9 @@ class Intake:
 
 def view_to_obs(view, local_id, robot, special=False, device="cpu", stowed=False, advice=None):
     """advice: what the hand-written driver would do now, see Driver.advise()."""
+    import torch                                             # only here and in decide(): the driver alone plays without it
+
+    from .model import build_obs
     robots = {"blue": [], "red": []}
     for r in view["robots"]:
         robots[r["alliance"]].append(r)
@@ -178,8 +178,9 @@ def action_to_input(a):
             "climb": on(6), "block": on(7), "stow": on(S.STOW), "hood": False, "fieldRelative": True}
 
 
-@torch.no_grad()
 def decide(net, view, local_id, robot, mode, special=False, device="cpu"):
+    import torch
     check_mode(mode)
-    a, _, _ = net.act(*view_to_obs(view, local_id, robot, special, device), greedy=True)
+    with torch.no_grad():
+        a, _, _ = net.act(*view_to_obs(view, local_id, robot, special, device), greedy=True)
     return action_to_input(a[0].tolist())
