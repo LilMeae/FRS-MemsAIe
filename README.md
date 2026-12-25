@@ -58,6 +58,15 @@ Two hand-written drivers play by fixed rules, with no network and nothing to tra
 .\frs-ai join ABCD --bots 3 --model advanced
 ```
 
+To see what the advanced driver is doing and why, live or in the log each match leaves behind:
+
+```powershell
+.\frs-ai play --model advanced --watch
+```
+```powershell
+.\frs-ai watch
+```
+
 If that is all you want, `setup.ps1 -DriverOnly` skips the PyTorch download.
 
 ## Commands
@@ -71,6 +80,7 @@ If that is all you want, `setup.ps1 -DriverOnly` skips the PyTorch download.
 | `record` | Records matches you play yourself, for the AI to learn from |
 | `status` | Shows progress and recent errors; add `--robots` for every robot |
 | `dashboard` | Opens charts of every stat, for all robots or one |
+| `watch` | Shows what the advanced driver thinks, live or in the logs of past matches |
 | `stop` | Finishes the current matches, saves and exits |
 | `wipe` | Moves all models and training data aside, to start from zero |
 | `play` | Plays one singleplayer match |

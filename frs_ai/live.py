@@ -53,7 +53,7 @@ class Special:
     Ours is known from the presses. The moving parts show it for some robots, opponents too, and a hopper
     holding more than fits when folded must be extended.
     """
-    LAG = 15                                             # decisions until the parts have followed a press; a full 1323 is slow
+    LAG = 15                                             # tenths of a second until the parts have followed a press; a full 1323 is slow
 
     def __init__(self):
         self.on, self.held, self.wait, self.rest, self.state = False, False, 0, {}, {}
@@ -72,15 +72,16 @@ class Special:
             return abs(arms[1]) > abs(arms[0])
         return on or (r.get("hopperFuel") or 0) > FOLDED.get(label, 1e9) + SPILL
 
-    def see(self, view, my_id):
-        """Note on every robot whether its special is on, and how much its hopper really holds. Returns ours."""
+    def see(self, view, my_id, beat=1):
+        """Note on every robot whether its special is on, and how much its hopper really holds. Returns ours.
+        beat: has a tenth of a second gone by since the last beat? Always, at 10 decisions a second."""
         for r in view["robots"]:
             mine = r["id"] == my_id
             on = self.on if mine else self.state.get(r["id"], False)
             if not (mine and self.wait):
                 on = self._look(r, on)
             if mine:
-                self.on, self.wait = on, max(0, self.wait - 1)
+                self.on, self.wait = on, max(0, self.wait - beat)
             self.state[r["id"]] = r["special"] = on
             label = LABEL.get(r["team"])
             if label in FOLDED:
@@ -93,10 +94,10 @@ class Intake:
     """Is our intake pulled in? The game's "Intake in" key brings it in, where it stays until Intake is pressed.
 
     With both pressed, in wins. The network holds Intake nearly always, which would undo one press at the next
-    decision, so a press keeps the intake in for HOLD decisions (a second): long enough to have an effect.
+    decision, so a press keeps the intake in for HOLD tenths of a second: long enough to have an effect.
     """
     HOLD = 10
-    RAISED = 30                                          # decisions without Intake after raising a blocker: time to stop a volley
+    RAISED = 30                                          # tenths of a second without Intake after raising a blocker: time to stop a volley
 
     def __init__(self):
         self.inside, self.left, self.presses, self.up = False, 0, 0, 0
@@ -105,16 +106,16 @@ class Intake:
         """Follow what was pressed, by us or by a person."""
         self.inside = bool(stow or (self.inside and not intake))
 
-    def apply(self, inp, raising=False):
+    def apply(self, inp, raising=False, beat=1):
         """Our own controls, with the press held on. raising: a blocker was just raised, so let go of Intake for a while."""
-        self.up = self.RAISED if raising else max(0, self.up - 1)
+        self.up = self.RAISED if raising else max(0, self.up - beat)
         if self.up:
             inp = {**inp, "intake": False}
         if inp["stow"]:
             self.presses += not self.left
             self.left = self.HOLD
         if self.left:
-            self.left -= 1
+            self.left -= beat
             inp = {**inp, "stow": True, "intake": False}
         self.see(inp["stow"], inp["intake"])
         return inp

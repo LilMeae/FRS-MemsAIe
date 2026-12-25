@@ -49,6 +49,19 @@ Writes `runs/dashboard.html` and opens it in your browser (`--no-open` only writ
 
 A room match counts once for every bot in it. Matches from before this feature have only score, speed while shooting and special presses, and show "not recorded" elsewhere. The raw data is `runs/matches.jsonl`, one line per robot per match.
 
+## watch
+
+Opens a page that shows what the advanced driver thinks. It reads the logs in `runs/thoughts`, which every match with `--model advanced` writes, also while it is being played. The page is served on this computer only; Ctrl+C ends it. `--port N` changes its port (9330), `--no-open` does not open the browser.
+
+- **Follow live match** jumps to the match being played and stays at the newest decision. Otherwise pick a match, and play it back, step through it (arrow keys, with Shift 10 at a time) or click anywhere on the timeline.
+- **The field:** robots with the balls they hold, the fuel, the path the driver plans and where it steers this moment, whom it defends against and which lanes it avoids. Our wall is always on the left.
+- **What it is doing and why,** in words, with the numbers it compared: what each choice is worth, what each lane costs, and its verdict on every opponent.
+- **What it presses,** and every decision so far. Click one to go there.
+- **The whole match:** what it did when, and any one variable over time. Click a variable in the list to draw it.
+- **All variables,** with what they mean when you point at them.
+
+The newest 30 logs are kept and older ones deleted after each match; `--keep-logs N` on `play` and `join` changes that. A log takes less than 1 MB. Copy one out of the folder to keep it for good.
+
 ## stop
 
 Asks training to finish its current matches (up to 3 minutes), save and exit, and waits until it has. An update takes in 3 rounds; when stopped in between, the model learns from the rounds already played. Run it in the folder training was started from. The bot windows stay open; close them if you like. Ctrl+C in the training window stops at once and loses the matches since the last update. Closing every bot window also ends training; if only some are closed, they are reopened.
@@ -90,6 +103,9 @@ Plays one singleplayer match.
 | `--robot NAME` | random | For example `254` or `"2910 V2"` |
 | `--model NAME` | the robot's specialist, then `solo_best`, then `solo` | Use exactly `solo_best`, `solo` or `unified`; or `driver` or `advanced` for a hand-written driver alone, without AI |
 | `--seconds S` | 175 | Longest match |
+| `--rate N` | 60 | Only with `--model advanced`: decisions a second, 10 to 60. See [How it works](how-it-works.md#how-often-it-decides) |
+| `--watch` | off | Only with `--model advanced`: open the dashboard of what it thinks, see [watch](#watch) |
+| `--keep-logs N` | 30 | Only with `--model advanced`: how many logs of its thoughts to keep. 0 writes none |
 
 ## join CODE
 
@@ -101,6 +117,8 @@ Brings bots into a private room you created. They ready up and wait; you start t
 | `--robot NAME ...` | one random robot | One name for every bot, or one per bot: `--bots 2 --robot 254 1690` |
 | `--model NAME` | the robot's specialist, then `unified`, then `solo` | Use exactly `unified`, `solo` or `solo_best`; or `driver` or `advanced` for a hand-written driver alone, without AI |
 | `--wait S` | 900 | How long to wait for you to start |
+| `--rate N` | 60; with more than two bots 120 shared between them | As for [play](#play) |
+| `--watch`, `--keep-logs N` | | As for [play](#play). Every bot writes a log of its own |
 
 The game decides which alliance each bot joins.
 

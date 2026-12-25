@@ -17,6 +17,8 @@
 | `frs_ai/human.py` | Matches by people: converting, recording, loading |
 | `frs_ai/driver.py` | Hand-written driver whose suggestion the models build on |
 | `frs_ai/advanced.py` | A stronger hand-written driver, only for `--model advanced`. Training must not use it |
+| `frs_ai/thoughts.py` | Puts what the advanced driver thinks into words and into logs. It only reads the driver's `note` and variables; a new variable needs a line in `WORDS` (a test checks) |
+| `frs_ai/watch.py`, `watch.html` | The dashboard for those logs, `frs-ai watch` |
 | `frs_ai/hardcoded.py` | Plays either driver alone, without a model; must not import PyTorch |
 | `frs_ai/robots.py`, `robots.json` | Robot list, stats and the banned robot |
 | `frs_ai/field.py` | Field measurements, match phases, list of actions |

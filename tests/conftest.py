@@ -18,3 +18,10 @@ def no_real_training(monkeypatch, tmp_path):
         raise SystemExit("a test tried to open a real window")
     monkeypatch.setattr(browser.Window, "connect", refuse)
     monkeypatch.setattr(train, "RUNS", tmp_path / "runs")
+
+
+@pytest.fixture(autouse=True)
+def no_real_logs(monkeypatch, tmp_path):
+    """Logs of made-up matches do not end up among, or push out, those of real ones."""
+    from frs_ai import thoughts
+    monkeypatch.setattr(thoughts, "LOGS", tmp_path / "thoughts")

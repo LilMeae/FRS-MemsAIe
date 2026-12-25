@@ -16,6 +16,7 @@ from .robots import ALL, BANNED, BENCHED, POOL, pick
 
 HARDCODED = ("driver", "advanced")        # played by hardcoded.py, without a model
 
+RATE, SHARED = 60, 120                  # decisions a second of the advanced driver unless --rate is given: the game itself moves 60 times; and of all bots together
 LOCK_PORT = 9332                        # held while training runs; the system frees it even after a crash
 
 
@@ -224,10 +225,30 @@ def cmd_status(a):
         print(f"{len(errors)} errors in the last {len(rs[-20:])} log lines; latest: {errors[-1]['error'][:160]}")
 
 
+def thinking(a, bots=1):
+    """The options only the advanced driver has: how often it decides, and what is kept of its thoughts."""
+    if a.model != "advanced":
+        if a.rate or a.watch or a.keep_logs is not None:
+            raise SystemExit("--rate, --watch and --keep-logs are only for `--model advanced`.")
+        return {}
+    if a.watch:
+        if a.keep_logs == 0:
+            raise SystemExit("--watch needs the log: leave out --keep-logs 0.")
+        from .watch import beside
+        beside()
+    return {"hz": a.rate or min(RATE, SHARED // bots), "keep_logs": a.keep_logs}
+
+
+def cmd_watch(a):
+    from .watch import IDLE, serve
+    serve(a.port, not a.no_open, IDLE if a.until_idle else None)
+
+
 def cmd_play(a):
     if a.model in HARDCODED:
         from . import hardcoded                              # not play.py: this one needs no PyTorch
-        return asyncio.run(hardcoded.solo(a.robot or pick(), a.seconds, a.model))
+        return asyncio.run(hardcoded.solo(a.robot or pick(), a.seconds, a.model, **thinking(a)))
+    thinking(a)
     from .play import solo
     asyncio.run(solo([a.model] if a.model else ["solo_best", "solo"], a.robot or pick(), a.seconds, bool(a.model)))
 
@@ -240,7 +261,8 @@ def cmd_join(a):
     bots = names * a.bots if len(names) == 1 else names
     if a.model in HARDCODED:
         from . import hardcoded
-        return asyncio.run(hardcoded.join(a.code, bots, a.wait, a.model))
+        return asyncio.run(hardcoded.join(a.code, bots, a.wait, a.model, **thinking(a, a.bots)))
+    thinking(a)
     from .play import join
     asyncio.run(join([a.model] if a.model else ["unified", "solo"], a.code, bots, a.wait, bool(a.model)))
 
@@ -368,16 +390,27 @@ def parser():
     s.add_argument("--robots", action="store_true", help="also list every robot")
     s = add("dashboard", cmd_dashboard, "open charts of every stat, for all robots or one")
     s.add_argument("--no-open", action="store_true", help="only write runs/dashboard.html")
+    s = add("watch", cmd_watch, "see what the advanced driver thinks, live or in the logs of past matches")
+    s.add_argument("--port", type=count(1024, 65535), default=9330, help="where the page is served, on this computer only (default 9330)")
+    s.add_argument("--no-open", action="store_true", help="do not open the page in your browser")
+    s.add_argument("--until-idle", action="store_true", help=argparse.SUPPRESS)
+
+    def add_thinking(s):
+        s.add_argument("--rate", type=count(10, 60), help=f"advanced only: decisions a second, 10 to 60 (default {RATE}; with more than two bots {SHARED} shared between them)")
+        s.add_argument("--watch", action="store_true", help="advanced only: open the dashboard of what it thinks")
+        s.add_argument("--keep-logs", type=count(0, 1000), help="advanced only: how many logs of its thoughts to keep; older ones are deleted (default 30; 0: no log)")
     s = add("play", cmd_play, "watch the AI play one singleplayer match")
     s.add_argument("--robot", type=robot, help='for example 254 or "2910 V2" (default: random)')
     s.add_argument("--model", choices=("solo_best", "solo", "unified", *HARDCODED), help="driver or advanced: a hand-written driver alone, no AI. Default: this robot's own model, then solo_best, then solo")
     s.add_argument("--seconds", type=float, default=175, help="longest match, in seconds")
+    add_thinking(s)
     s = add("join", cmd_join, "bring AI bots into your private room")
     s.add_argument("code", type=room_code, help="the room's 4-character code")
     s.add_argument("--bots", type=count(1, 5), default=1, help="how many bots, 1-5 (default 1)")
     s.add_argument("--robot", type=robot, nargs="+", help="one robot for every bot, or one per bot (default: one random robot)")
     s.add_argument("--model", choices=("unified", "solo_best", "solo", *HARDCODED), help="driver or advanced: a hand-written driver alone, no AI. Default: each robot's own model, then unified")
     s.add_argument("--wait", type=float, default=900, help="seconds to wait for you to start (default 900)")
+    add_thinking(s)
     add("robots", cmd_robots, "list the robots and their stats")
     return p
 

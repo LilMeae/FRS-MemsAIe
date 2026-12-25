@@ -89,9 +89,11 @@ class SiteBlocked(RuntimeError):
 
 
 class Window:
-    def __init__(self, pw, index=0, size=(1024, 720), person=False):
+    def __init__(self, pw, index=0, size=(1024, 720), person=False, every_frame=False):
         self.pw, self.index, self.port, self.size = pw, index, 9333 + index, size
         self.person = person                                 # somebody plays in it, so draw every frame
+        # The page shows a new state only when it draws, so a driver that decides more often than usual gets every frame too.
+        self.every_frame = every_frame or person
 
     async def connect(self):
         profile = STATE / f"chrome_{self.index}"
@@ -115,7 +117,7 @@ class Window:
         ctx = self.browser.contexts[0]
         await ctx.add_init_script(HOOK)
         await ctx.add_init_script(NO_ANIMATION)
-        if not self.person:
+        if not self.every_frame:
             await ctx.add_init_script(FEWER_FRAMES)
         self.page = ctx.pages[0] if ctx.pages else await ctx.new_page()
         await self.page.emulate_media(reduced_motion="reduce")   # for animations the page runs by script
