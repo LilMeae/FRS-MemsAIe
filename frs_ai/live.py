@@ -8,7 +8,7 @@ from __future__ import annotations
 import math
 
 from . import field as S
-from .robots import ALL, FOLDED, STOPS, TWO_SIDED, features, special_kind
+from .robots import ALL, FOLDED, SIDE_INTAKE, STOPS, TWO_SIDED, features, special_kind
 from .stats import STATUS, status
 
 BY_TEAM = {r["team"]: features(r) for r in ALL}
@@ -42,8 +42,9 @@ def heading(q):
 
 def facing(r):
     """Direction the robot collects in: its intake end, or for a robot with an intake on each side, the one in use."""
-    if LABEL.get(r["team"]) not in TWO_SIDED:
-        return heading(r["quat"])
+    label = LABEL.get(r["team"])
+    if label not in TWO_SIDED:
+        return heading(r["quat"]) + SIDE_INTAKE.get(label, 0.0)
     return heading(r["quat"]) + (-math.pi / 2 if r.get("special") else math.pi / 2)
 
 

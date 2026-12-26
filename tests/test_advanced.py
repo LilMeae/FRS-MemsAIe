@@ -8,10 +8,10 @@ import pytest
 
 from frs_ai import field as S
 from frs_ai import live
-from frs_ai.advanced import LANES, STAND, AdvancedDriver, fits, known, limit, taken, tempo
+from frs_ai.advanced import CLOGS, LANES, OPEN_TOP, STAND, AdvancedDriver, fits, known, limit, loops, taken, tempo
 from frs_ai.driver import EDGE, Driver
 from frs_ai.paths import ROOT
-from frs_ai.robots import ALL, POOL
+from frs_ai.robots import ALL, FOLDED, POOL
 
 from test_frs import robot, spread
 
@@ -102,6 +102,11 @@ def test_intake_goes_in_while_shooting_unless_it_still_collects():
     assert a[4] and a[3] and not a[9]                        # collecting and shooting at once
     a = run(AdvancedDriver(robot("254")), match([bot(0, "254", 0.0, 0.0, hop=5)], PILE, active=True), 1)[-1]
     assert a[3] and not a[9]
+
+
+def test_3006_shoots_with_its_intake_out():
+    outs = run(AdvancedDriver(robot("3006")), match([bot(0, "3006", -5.9, 0.0, hop=40)], active=True), 12)
+    assert all(a[4] and a[3] and not a[9] for a in outs[4:])   # pulled in, it is in the way of the shots
 
 
 def test_an_extended_hopper_folds_once_the_load_fits():
@@ -392,7 +397,7 @@ def test_never_gets_stuck_between_the_zones(label, active):
 
 def test_overfull_nets_stay_out_of_the_trench():
     from frs_ai.advanced import NETS
-    assert len(NETS) == 15 and set(NETS) <= {r["label"] for r in ALL}
+    assert len(NETS) == 19 and set(NETS) <= {r["label"] for r in ALL}
     for label in ("254", "2056", "4414"):
         r = robot(label)
         assert len(fits(r, False, r["capacity"])) == 2 and len(fits(r, False, 0)) == 4
@@ -465,7 +470,8 @@ def test_collects_without_swaying():
         return turned, bent, held, late
     new, old = ([sum(x) / 8 for x in zip(*(play(c, s) for s in range(8)))] for c in (AdvancedDriver, Driver))
     print("turned, bends, fuel, home at:", new, old)
-    assert new[0] < 0.85 * old[0] and new[2] > 0.8 * old[2] and new[3] < 1.35 * old[3]
+    # 1.4 and not 1.35: with a load it keeps the lane it chose (KEEPS_LANE), which costs 0.15 s here
+    assert new[0] < 0.85 * old[0] and new[2] > 0.8 * old[2] and new[3] < 1.4 * old[3]
 
 
 def heading(a, b):
@@ -2407,3 +2413,96 @@ def test_takes_fuel_in_front_of_a_trench_it_does_not_fit_under(label, hop, side)
             break
     assert got >= hop + 5, got
     assert all(abs(x) < FACE - HALF + 0.35 for x, z in seen if abs(z) > 2.9 and len(d.open) < 4), seen[-5:]
+
+
+# --- the notes of 25 December --------------------------------------------------------------------------------------
+MIDDLE = [(-0.8 + 0.1 * (i % 17), -2.45 + 0.21 * (i // 17)) for i in range(392)]
+
+
+@pytest.mark.parametrize("label, z", [("254", -3.4), ("254", 3.4), ("2481", -1.55), ("125", 3.4)])
+def test_the_first_sweep_of_auto_goes_round_behind_the_fuel_and_home_through_it(label, z):
+    """In every match the person turned just beyond the line and pushed fuel home; the driver pushed it to them: 215 balls against 54."""
+    d = AdvancedDriver(robot(label))
+    v = match([bot(0, label, -2.6, z, vel=(3.0, 0.0)), rival(3.6, -z, vel=(-1.0, 0.0))], MIDDLE, active=True, clock=19.0, phase="auto")
+    d.act(v, v["robots"][0])
+    path = [q[:2] for q in d.leg["path"]]
+    far = max(range(len(path)), key=lambda i: path[i][0])
+    assert 0.0 < path[far][0] <= 1.3 and path[far][1] * z > 0, path[far]                   # its turn: beyond the line, at the end it came from
+    assert path[-1][0] < -1.4 and abs(path[-1][1]) < abs(path[far][1]) + 1.5
+    assert d.corral > 0
+    d.swept = True
+    d.act(v, v["robots"][0])
+    assert d.corral == 0
+    d.swept = False                                           # and not with a partner, where four robots crowd the middle
+    v["robots"].append(bot(2, "125", -2.6, -z))
+    d.act(v, v["robots"][0])
+    assert d.corral == 0
+
+
+def test_a_ball_counts_more_if_it_is_pushed_home():
+    way = lambda c: loops(np.array(MIDDLE), -2.4, -3.4, 0.0, 60, 3.6, 0.4, (3.0, 0.0), 0, 22.0, lambda n: list(LANES), 30.0, corral=c)[1]
+    out = lambda path: sum(1 for (a, b, _), (c, _, _) in zip(path, path[1:]) if c > a and abs(b) < 2.3 and abs(a) < 0.8)       # outwards through the pile
+    assert out(way(0.3)) < out(way(0.0))
+
+
+def test_leaves_for_mid_field_before_the_bell():
+    """At the end of auto the person stood in front of our fuel, and the driver at home with its last six balls."""
+    for clock, goes in ((2.0, True), (8.0, False)):
+        v, d = match([bot(0, "254", -5.0, 1.55, hop=6, state="SHOOTING")], MIDDLE, active=True, clock=clock, phase="auto"), AdvancedDriver(robot("254"))
+        d.firing, d.swept, d.had = True, True, 6
+        run(d, v, 2)
+        assert (d.note["job"] == "collect") == goes, (clock, d.note["job"])
+
+
+@pytest.mark.parametrize("label, thin", [("2481", True), ("6329", True), ("1833", True), ("3006", True), ("254", False)])
+def test_goes_past_a_defender_over_the_bump_with_its_thin_side_first(label, thin):
+    v = match([bot(0, label, -1.8, 1.55, yaw=math.pi, hop=40, vel=(-2.5, 0.0)), rival(-4.2, 1.6)], [(-6.0, 1.0)], active=True, clock=15.0)
+    d = AdvancedDriver(robot(label))
+    d.firing, d.lane = True, 1.55
+    for _ in range(3):
+        a = d.advise(v, v["robots"][0])
+    if d.lane is not None and abs(d.lane) < 2:
+        assert bool(d.thin) == thin and bool(a[9]) == thin
+        assert not thin or abs(math.cos(d.note["face"])) < 0.01
+
+
+def test_leaves_their_zone_in_time_to_stop_one_with_a_load():
+    """At 1:08 it was in the far corner of their zone, stealing, when the person drove home past it with 76 balls."""
+    stock = spread(120, 6.5, 8.0, -3.0, 3.0)
+    for hop, stops in ((50, True), (5, False)):
+        v = match([bot(0, "2481", 6.4, 2.7, hop=49), bot(1, "2481", 1.3, 1.4, alliance="red", hop=hop, vel=(0.5, -1.0))], stock + spread(60, -1.0, 1.0, -2.0, 2.0), active=False, clock=16.0, phase="shift2")
+        d = AdvancedDriver(robot("2481"))
+        d.raiding = True
+        run(d, v, 5)
+        assert (d.note["job"] == "defend") == stops, (hop, d.note["job"], d.note.get("foes"))
+
+
+def test_the_new_robots():
+    by = {r["label"]: r for r in ALL}
+    assert {"5940", "9470", "7407", "3006", "67 V1", "2231", "955"} <= set(by)
+    assert "3006" in OPEN_TOP and "5940" in FOLDED and "5940" in CLOGS
+    assert fits(by["955"], False, 34) == LANES and fits(by["2231"], False, 45) == LANES[:2]
+
+
+def test_67_shoots_with_its_side_intake_square_to_the_hub():
+    v = match([bot(0, "67 V1", -5.4, 1.55, hop=30)], [], active=True, clock=15.0)
+    me, d = v["robots"][0], AdvancedDriver(robot("67 V1"))
+    run(d, v, 2)
+    hub = math.atan2(-me["pos"][2] * -1, -S.HUB_X - me["pos"][0])
+    assert abs((d.note["face"] - hub + math.pi / 2 + math.pi) % (2 * math.pi) - math.pi) < 0.8, (d.note["face"], hub)
+
+
+def test_a_stuck_robot_does_not_free_itself_through_a_blockade():
+    """In a 2v2 one that stood wedged beside its partner drove "a random way", right through the other bump: 30 points."""
+    ways = []
+    for seed in range(12):
+        random.seed(seed)
+        d = AdvancedDriver(robot("1678"))
+        v = match([bot(0, "1678", 4.74, 0.76, hop=45, vel=(0.0, 0.0)), mate(2, 5.4, 1.45, hop=55), rival(3.0, 1.6)], spread(60, -2, 2, -2, 2), active=True, clock=25.0)
+        for _ in range(40):                                    # it does not move, whatever it does
+            d.advise(v, v["robots"][0])
+            if d.escape[0]:
+                assert (S.HUB_X, -1.55) in d.banned
+                ways.append(d.escape[1:3])
+                break
+    assert ways and not [1 for a, b in ways if any(abs(4.74 + q * a - S.HUB_X) < 1.7 and -2.9 < 0.76 + q * b < -0.4 for q in (0.6, 1.2, 1.8, 2.4))], ways

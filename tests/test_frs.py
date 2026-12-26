@@ -70,9 +70,9 @@ def test_driver_outputs_are_valid():
 
 
 def test_random_robots_never_include_the_excluded_ones():
-    assert len(ALL) == 35 and len(POOL) == 30 and BANNED == {"7415 B", "2056 V1", "341", "2910 V1"} and BENCHED == {"5460"}
+    assert len(ALL) == 42 and len(POOL) == 36 and BANNED == {"7415 B", "2056 V1", "341", "2910 V1"} and BENCHED == {"5460", "67 V1"}
     seen = {pick()["label"] for _ in range(3000)}
-    assert not seen & (BANNED | BENCHED) and len(seen) == 30
+    assert not seen & (BANNED | BENCHED) and len(seen) == 36
 
 
 def bot(som):

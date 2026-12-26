@@ -318,6 +318,8 @@ WORDS = {
     "self.siege": (MEMORY, "Remembers being kept out", "For the rest of the match"),
     "self.auto": (MEMORY, "Autonomous period", ""),
     "self.swept": (MEMORY, "First auto load is in", ""),
+    "self.thin": (LANES_, "Thin side ahead for (0.1 s)", "Past a defender, sideways and with the intake in: less of it to hit"),
+    "self.corral": (COLLECT, "Balls count that it pushes home", "On the first sweep of auto: round behind the fuel, and home through it"),
     "self.quit": (MEMORY, "Stopped defending in", "The shift in which it left to be home in time"),
     "self.clearing": (COLLECT, "Clearing up at home", ""),
     "self.sweeping": (COLLECT, "Collect and shoot at once", "Better than collecting first"),
