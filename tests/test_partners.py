@@ -317,7 +317,7 @@ def test_slides_past_the_hub_from_one_post_to_the_next(z, stick):
 
 @pytest.mark.parametrize("home, defends", [(40, False), (200, True)])
 def test_a_turret_with_enough_at_home_keeps_an_empty_one_from_its_stock(home, defends):
-    stock = [(5.5 + 0.1 * (i % 20), -3.0 + 0.3 * (i // 20)) for i in range(80)]
+    stock = [(5.5 + 0.1 * (i % 20), -3.0 + 0.3 * (i // 20)) for i in range(20)]
     pile = [(-7.8 + 0.1 * (i % 20), -3.0 + 0.3 * (i // 20)) for i in range(home)]
     d, v = AdvancedDriver(robot("4414")), match([bot(0, "4414", 1.2, 0.8, hop=75), rival(-0.4, 1.8, hop=4, vel=(0.5, 0.0))], stock + pile, active=False, clock=18.0)
     for _ in range(6):

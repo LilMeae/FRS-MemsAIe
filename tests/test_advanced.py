@@ -539,9 +539,9 @@ def test_a_turret_takes_the_stock_away_from_a_turret():
     raids, outs, left = play("1690", "2056")
     # until too little is left there to be worth it
     assert all(raids[:12]) and sum(a[4] for a in outs) > 8 and all(a[3] for a in outs[:12]) and left < 76 + 20 - 25
-    # Its stock also with plenty in mid-field; that of a robot without a turret not
+    # Its stock also with plenty in mid-field, whoever's it is
     assert any(play("1690", "2056", spread(120, -2.0, 2.0, -3.0, 3.0))[0])
-    assert not any(play("1690", "254", spread(200, -2.0, 2.0, -3.0, 3.0))[0])
+    assert any(play("1690", "254", spread(200, -2.0, 2.0, -3.0, 3.0))[0])
 
 
 def test_a_trip_out_beats_scattered_fuel_at_home():
@@ -724,8 +724,8 @@ def test_dumpers_fill_up_from_a_wall_before_they_shoot():
 
 
 def test_does_not_wait_for_an_opponent_who_is_still_shooting():
-    play = lambda **k: (d := AdvancedDriver(robot("4414")), run(d, match([bot(0, "4414", 2.4, 1.5, hop=70), foe(5.2, 1.5, hop=12, **k)], PILE, clock=20.0), 3))[0]
-    assert play(state="SHOOTING").target is None and play(state="INTAKING", vel=(-1.5, 0)).target == 1
+    play = lambda **k: (d := AdvancedDriver(robot("254")), run(d, match([bot(0, "254", 2.4, 1.5, hop=70), rival(5.2, 1.5, **{"hop": 30, **k})], PILE, clock=20.0), 3))[0]
+    assert play(state="SHOOTING").target is None and play(state="INTAKING", hop=12, vel=(-1.5, 0)).target == 1
 
 
 def test_leaves_the_last_few_balls_that_do_not_come_out():
@@ -793,8 +793,8 @@ def test_passes_from_the_opponents_zone_while_it_collects_there(label):
     d, me, passed = AdvancedDriver(robot(label)), v["robots"][0], 0
     for _ in range(40):
         turned(d, v, 1)
-        passed += d.passing and me["pos"][0] > -EDGE
-    assert passed > 3 and v["fuel"]["count"] < 110           # it took fuel in there, and passed it out from there
+        passed += d.passing and me["pos"][0] > (0 if label == "9496" else -EDGE)      # its reach ends at their hub
+    assert passed > 3 and v["fuel"]["count"] < 112           # it took fuel in there, and passed it out from there
 
 
 def test_does_not_turn_aside_for_a_handful():
@@ -1394,7 +1394,7 @@ def test_does_not_turn_back_from_a_trip_for_little():
 
 def held(label="254", hop=60, foe=None, clock=22.0, x=2.6):
     """Our robot at its post, holding one in its zone that wants out."""
-    v, d = match([bot(0, label, x, 1.5, hop=hop), foe or rival(4.4, 1.55, hop=4, vel=(-1.0, 0))], PILE, clock=clock), AdvancedDriver(robot(label))
+    v, d = match([bot(0, label, x, 1.5, hop=hop), foe or rival(4.4, 1.55, hop=4, vel=(-1.0, 0))], PILE + (spread(160, -8.0, -5.0, -3.4, 3.4) if robot(label)["turret"] else []), clock=clock), AdvancedDriver(robot(label))      # a turret defends once there is enough at home
     for _ in range(12):
         d.act(v, v["robots"][0])
     assert d.target == 1 and d.hold
@@ -1653,14 +1653,13 @@ def test_kept_out_with_a_load_it_passes_that_home():
     assert len(d.open) == 4 and d.firing
 
 
-def test_passes_what_is_in_mid_field_instead_of_stealing():
-    """Against a person it spent 45 of 75 seconds stealing: 2.9 balls a second, against 10.9 while passing."""
-    stock = spread(120, 5.4, 7.4, -1.5, 1.5)
-    for mid, raids in ((spread(150, -2.0, 2.0, -3.0, 3.0), False), (PILE[:20], True)):
-        v = match([bot(0, "7558", 0.0, 1.0, hop=5), dumper(7.4, 3.2, hop=40, state="SHOOTING")], stock[:90] + mid, clock=22.0)
-        d = AdvancedDriver(robot("7558"))
+def test_steals_before_it_passes():
+    """The user's order for a shift that is not ours: with a stockpile in their zone, that comes before what lies in mid-field."""
+    for many, raids in ((90, True), (20, False)):
+        v = match([bot(0, "1690", 0.0, 1.0, hop=5), dumper(7.4, 3.2, hop=40, state="SHOOTING")], spread(120, 5.4, 7.4, -1.5, 1.5)[:many] + spread(150, -2.0, 2.0, -3.0, 3.0), clock=22.0)
+        d = AdvancedDriver(robot("1690"))
         d.act(v, v["robots"][0])
-        assert d.raiding == raids, len(mid)
+        assert d.raiding == raids, many
 
 
 def test_bumps_one_that_shoots_along_its_wall_with_a_stockpile():
@@ -2323,15 +2322,13 @@ def test_leaves_when_only_a_few_balls_come_out():
     assert not d.firing and me["hopperFuel"] >= 7
 
 
-def test_steals_sooner_from_a_turret():
+def test_steals_from_a_turret_with_plenty_in_mid_field():
     def raids(them):
         v = match([bot(0, "7558", 1.8, 0.0), them], spread(80, 5.0, 7.5, -3.0, 1.0) + spread(160, -2, 2, -3, 3), clock=20.0)
         d = AdvancedDriver(robot("7558"))
         d.act(v, v["robots"][0])
         return d.raiding
-    turret = bot(1, "1690", 7.0, 2.0, alliance="red", hop=30, state="SHOOTING")
-    dump = bot(1, "7558", 7.0, 2.0, alliance="red", hop=30, state="SHOOTING")
-    assert raids(turret) and not raids(dump)
+    assert raids(bot(1, "1690", 7.0, 2.0, alliance="red", hop=30, state="SHOOTING"))
 
 
 @pytest.mark.parametrize("label", ["7769", "254", "1690"])
@@ -2469,7 +2466,7 @@ def test_goes_past_a_defender_over_the_bump_with_its_thin_side_first(label, thin
 def test_leaves_their_zone_in_time_to_stop_one_with_a_load():
     """At 1:08 it was in the far corner of their zone, stealing, when the person drove home past it with 76 balls."""
     stock = spread(120, 6.5, 8.0, -3.0, 3.0)
-    for hop, stops in ((50, True), (5, False)):
+    for hop, stops in ((50, True), (5, True)):               # an empty one as well: it would shoot what lies there
         v = match([bot(0, "2481", 6.4, 2.7, hop=49), bot(1, "2481", 1.3, 1.4, alliance="red", hop=hop, vel=(0.5, -1.0))], stock + spread(60, -1.0, 1.0, -2.0, 2.0), active=False, clock=16.0, phase="shift2")
         d = AdvancedDriver(robot("2481"))
         d.raiding = True
@@ -2506,3 +2503,67 @@ def test_a_stuck_robot_does_not_free_itself_through_a_blockade():
                 ways.append(d.escape[1:3])
                 break
     assert ways and not [1 for a, b in ways if any(abs(4.74 + q * a - S.HUB_X) < 1.7 and -2.9 < 0.76 + q * b < -0.4 for q in (0.6, 1.2, 1.8, 2.4))], ways
+
+
+@pytest.mark.parametrize("label", ["6328", "7769", "1690"])
+def test_gets_rid_of_a_stolen_load_before_it_goes_back_in(label):
+    """6328 began its pass five times at the edge of its reach, went for more fuel each time, and had the same 40 balls for 11 seconds."""
+    cap = robot(label)["capacity"]
+    v = match([bot(0, label, 6.5, 0.5, hop=int(0.9 * cap), yaw=math.pi), foe(7.4, 3.3, hop=30, state="SHOOTING")], spread(140, 5.6, 7.8, -3.4, 2.0), clock=22.0)
+    d, me = AdvancedDriver(robot(label)), v["robots"][0]
+    d.raiding, out = True, 0
+    for _ in range(80):
+        a = turned(d, v, 1)
+        if d.passing and me["pos"][0] < d.robot["feeds"] - 4.3:
+            me["hopperFuel"] = max(0, me["hopperFuel"] - 2)
+        if me["hopperFuel"] <= 5:
+            break
+        assert d.carry
+    assert me["hopperFuel"] <= 5
+
+
+def test_steals_the_densest_pile_first():
+    thin, dense = spread(40, 4.8, 6.2, 1.0, 3.4), [(6.8 + 0.12 * (i % 8), -2.9 + 0.12 * (i // 8)) for i in range(60)]
+    v = match([bot(0, "1690", 5.0, 1.2, hop=2), foe(7.6, 3.5, hop=30, state="SHOOTING")], thin + dense, clock=22.0)
+    d = AdvancedDriver(robot("1690"))
+    run(d, v, 1)
+    assert d.raiding and d.mound[1] < -1.5 and d.mound[2] >= 50
+    run(d, v, 14)
+    assert v["robots"][0]["pos"][2] < -1.0                    # not to the balls beside it
+
+
+@pytest.mark.parametrize("label, job", [("254", "defend"), ("1690", "collect")])
+def test_without_a_turret_it_defends_first_and_with_one_it_steals_first(label, job):
+    v = match([bot(0, label, 5.0, -0.4, hop=int(0.6 * robot(label)["capacity"])), rival(1.2, -1.4, hop=50, vel=(1.0, 0.0))], spread(120, 6.0, 8.0, -3.0, 3.0), active=False, clock=18.0)
+    d = AdvancedDriver(robot(label))
+    run(d, v, 5)
+    assert d.note["job"] == job, d.note.get("foes")
+
+
+@pytest.mark.parametrize("label, z", [("2481", -2.2), ("2481", 2.4), ("254", 1.2)])
+def test_drives_clear_of_one_that_pushes_it_while_it_aims(label, z):
+    """2481 aimed for 5 seconds while it was pushed along to the trench, and shot 57 balls past the hub from there."""
+    v = match([bot(0, label, -5.1, z, hop=58, yaw=math.atan2(z, 1.5) + (math.pi if label == "254" else 0)), rival(-5.0, z - math.copysign(1.0, z), hop=20)], PILE, active=True, clock=18.0)
+    d, me, o, dash = AdvancedDriver(robot(label)), v["robots"][0], v["robots"][1], []
+    d.firing = True
+    for i in range(60):
+        me["state"] = "AIMING" if me["hopperFuel"] and not dash else "SHOOTING"
+        turned(d, v, 1)
+        if d.clear and d.clear[2] >= 0:
+            dash.append(math.hypot(me["vel"][0], me["vel"][2]))
+        if not dash:                                          # it stays at its side, and no ball comes out
+            o["pos"], me["hopperFuel"] = [me["pos"][0] + 0.1, 0, me["pos"][2] - math.copysign(1.0, z)], 58
+        if me["hopperFuel"] < 10:
+            break
+    assert 3 <= len(dash) <= 10 and max(dash) > 2.0           # at full speed, not at the pace of one that shoots
+    assert me["hopperFuel"] < 10                              # and it shot from where it got to
+
+
+def test_one_in_its_way_at_home_does_not_mean_there_is_nothing_to_get():
+    """It stood against an opponent in front of the tower for 3 seconds, and left for mid-field with 170 balls at home."""
+    v = match([bot(0, "2481", -6.4, -1.1, hop=0, yaw=math.pi), rival(-6.4, 0.0, hop=20)], spread(170, -8.0, -5.2, -3.4, 3.4), active=True, clock=20.0)
+    d, me = AdvancedDriver(robot("2481")), v["robots"][0]
+    for _ in range(45):
+        d.act(v, me)                                           # it does not get anywhere
+        assert not d.barren
+    assert not d.front

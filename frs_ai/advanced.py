@@ -90,7 +90,8 @@ OPEN_TOP = {"4946", "9999", "3006"}                    # fuel that falls into it
 MOUTH_LONG, MOUTH_WIDE, FALLING = 2.4, 1.2, 25               # where that comes down: metres from the hub line, to either side; and decisions
 # These shoot with their intake out. Pulled in, 3006 landed 31 % of its shots (560 points a match against 478). 1323 shoots over its
 # intake: pulled in and turned to the hub it hit 17 of 53, out 68 of 72. In the other directions it makes little difference on average.
-KEEPS_OUT = {"3006", "1323"}
+# In 6328 balls get stuck at the top of the hopper with it in: 610 and 630 points alone, out 735 and 746.
+KEEPS_OUT = {"3006", "1323", "6328"}
 # These four hit a trench's bar with the intake folded, measured in both directions for 32 robots: seconds it has to be out before they
 # get there. 9785 never got through by pushing on, the others after two seconds.
 FOLDS_HIGH = {"9785": 1.9, "1323": 1.25, "125": 1.25, "6329": 1.25}
@@ -221,10 +222,10 @@ SURE = 3                                # decisions
 RESTART = 0.5                           # seconds for each metre a second
 LOOKS = (0.0, 0.25, 0.5, 0.75, 1.0)       # seconds: in auto it looks so far ahead for how near an opponent will come
 WAITED = 5                              # decisions
-BESIDE_US = 1.8                         # metres
 HOARD_BY = 11.0                         # seconds left in which a trip into their zone still brings something home
-HOARD, HOARD_LEFT = 100, 30              # with so many balls in their zone they are worth stealing whatever lies in mid-field, down to this many
-HOARD_OF_TURRET = 70                    # a turret shoots its stock without moving: from one it steals sooner
+CARRY, CARRIED = 0.85, 5                # share of a load with which it comes back into reach to pass it home, and down to how many it then goes on
+MOUND, MOUND_LEFT = 1.5, 0.25           # stealing, it takes the densest pile first: metres around its middle, and the share it may leave of it
+TO_STEAL, STOLEN = 35, 12               # so many balls in their zone are worth going in for, and it stays until so few are left
 STEAL, STEAL_LEFT, HOME_FAR = 55, 25, 4.3      # balls that lie together for a trip into their zone, and down to how many it stays
 TURRET_STOCK, TURRET_SCRAPS = 40, 20     # and with a turret among the opponents
 # Under a tower: these fit between its uprights and the wall, measured in live matches, so they can sweep all along the back wall.
@@ -241,7 +242,6 @@ KEPT_OUT, STAYS = 25, 12                # decisions kept out after which it plan
 FREE = 2.0                              # metres an opponent has to be farther from a lane than we are, for it to be free
 SHUT, SHUT_NETS, OVER_LEFT = 40, 25, 4    # decisions kept out before it passes its load over, with only two lanes to choose from; balls it may keep
 DULL = 30                               # decisions; with half a load the next ball comes within one second
-RICH = 100                              # balls in mid-field with which it passes those instead of stealing
 # Over a bump it takes half a second longer than through a trench (measured in 270 crossings), and fuel gathers along the wall there,
 # which it takes in with the intake ahead: metres a bump costs, metres each of those balls is worth, for how many at most, and how far out.
 BUMPY, ON_THE_WAY, ENOUGH_THERE = 1.2, 0.12, 20
@@ -280,6 +280,7 @@ AT_WALL, NEARS_WALL, WALL_FUEL, PUSHED_OUT = 3.57, 3.05, 3.1, 0.3
 # It touches at 3.49. With its middle at 3.45 or more a pass took 84 % of the balls against the wall, nearer the middle 16 % (514 balls):
 # so it leans on the wall while some lie ahead, from this z on, up to this x (then it lines up with the trench), with this much stick.
 LEANS_FROM, LEANS_TO, LEANS_BY, AGAINST_IT = 3.05, 2.45, 0.35, 3.85
+CUT_OFF = 0.7                           # a turret is kept in with less than this share of a load: spoiling its shots does not work, keeping it from fuel does
 WORTH_PASSING = 15                      # balls in mid-field and on board for which a turret passes and leaves the defence to a partner
 OVERLAPS, ENOUGH_OF_IT = 0.5, 0.5       # how far its share of mid-field reaches into the next one's; and the part of a load that has to lie in it
 # Keeping clear of partners: how near two middles may come, how many seconds it looks ahead, and what a turn, a slower drive and
@@ -316,6 +317,8 @@ PUSHED = {"2910 V2"}                    # turns more easily when pushed from the
 CORNER = 0.2                            # metres beside its way on the side of the corner, when it already steps across
 GIVES_UP, SLACK = 0.5, 0.95               # metres a second away from us; metres in front of its post it goes along pushing at most
 PASSING_BY = 0.55                       # metres beside the way an opponent wants to go: farther than this it slips past
+STAYS_CLEAR = 25                         # decisions it then shoots from there
+SHOVED, DASHES, BREAKS = 10, 8, 2.4       # decisions it aims while an opponent pushes it, before it drives clear of it; for how long; and how far at most
 CONTACT = 1.1                           # metres between two robots that touch
 LEAN = 6                                # decisions stopped by an opponent on a pass before it looks for other fuel
 HELD_IN = 0.15                          # seconds a trip counts for more, for each decision it is kept in
@@ -833,6 +836,8 @@ class AdvancedDriver(Driver):
         self.spots = []                                        # where the robot it touches was
         self.target, self.touch, self.off, self.post = None, 0, 0, None         # who it defends, how long it has held them, and letting go
         self.stow, self.quit, self.ram = False, None, 0
+        self.mound = None                                      # the pile it is stealing: x, z, how many lay there
+        self.carry = False                                     # on its way out of their zone with a load, or passing it
         self.heap, self.wall = np.zeros((0, 2)), False         # the dense pile, or the back wall, it is clearing
         self.dodging, self.saw, self.saw_v = None, None, 0.0   # running from side to side in front of an opponent; how fast that one moves sideways
         self.flow = None                                       # the speed to go at, in metres a second, on a curve past an opponent
@@ -878,6 +883,8 @@ class AdvancedDriver(Driver):
         self.shot, self.barred, self.limit = False, 0, 9.0
         self.note = {}                                         # why it decides what it does, for thoughts.py: nothing here reads it
         self.spent = [None, 0]                                 # decisions of defence this shift that held nobody up
+        self.stopped = 0                                       # for how long an opponent has stood in its way at home
+        self.shoved, self.clear = 0, None                      # for how long it has aimed while being pushed; and where it gets clear of that: x, z, decisions left
         self.shaking = 0                                       # for how long it has been driving to and fro to free stuck balls
         self.jams = 0                                          # how often this load got stuck
         self.flows = 0                                         # for how long balls have been coming out
@@ -1347,7 +1354,7 @@ class AdvancedDriver(Driver):
             post = math.dist((x, z), (S.HUB_X - STAND, math.copysign(BUMP, o["z"]))) * (DETOUR if x > S.HUB_X else 1) / reach
             # With a stockpile beside it, it fills up again while it shoots: then a low load does not mean that it is done.
             o["ends"] = into and not (plenty and o["hop"] > 2) and o["doing"] in ("shooting", "aiming") and (o["hop"] <= SPENT * o["cap"] or o["hop"] <= ENDING * o["cap"] and o["left"] < post)
-            wants = (o["ends"] or o["hop"] < HEAVY * o["cap"] and leaves and not busy) and not plenty if into else o["hop"] >= (0 if (press or plenty and self.at_home_ >= ENOUGH_HOME) and hop >= HEAVY * cap else CARRIES if o["threat"] else LADEN) * o["cap"]
+            wants = (o["ends"] or o["hop"] < (CUT_OFF if o["turret"] else HEAVY) * o["cap"] and leaves and (o["turret"] or not busy)) and not plenty if into else o["hop"] >= (0 if (press or self.at_home_ >= ENOUGH_HOME) and hop >= HEAVY * cap else CARRIES if o["threat"] else LADEN) * o["cap"]
             trip = max(0.0, math.dist((x, z), (o["x"], o["z"])) - CONTACT) * (1 if near else DETOUR) / reach
             # From mid-field only if it gets there with a second of shooting left to spoil. Until then passing is worth more.
             # A turret goes on aiming while it is bumped: leave it, and only keep it from getting out.
@@ -1359,9 +1366,12 @@ class AdvancedDriver(Driver):
             if not into and not kept and x < S.HUB_X and o["vx"] > 1.5:          # both in mid-field: no use following it in, only being there first
                 mine = math.dist((x, z), (S.HUB_X + STAND, math.copysign(BUMP, z))) * DETOUR / reach
                 wants = wants and mine < min(math.dist((o["x"], o["z"]), (S.HUB_X, n)) for n in o["lanes"]) / THEIR_PACE + 1.0
-            # A hoard is worth more than spoiling its shots, unless that is right beside us, or than waiting for one with little on board.
+            # A turret steals first, then passes, and defends when there is neither left; without one a robot defends first of all.
             seen[o["id"]] = "its stock is worth more"
-            if hoard and not kept and not now_ and (into and math.dist((x, z), (o["x"], o["z"])) > BESIDE_US or not into and o["hop"] < HEAVY * o["cap"]):
+            if hoard and not press and not kept:
+                continue
+            seen[o["id"]] = "passing is worth more"
+            if not press and not kept and self.at_home_ < ENOUGH_HOME and self.passes_ >= WORTH_PASSING:
                 continue
             seen[o["id"]] = "too far away" if wants or shoots else "nothing to stop now"
             if not kept and (d > (FAR if o["threat"] or idle else NEARBY) or not (wants or shoots)):
@@ -1787,18 +1797,13 @@ class AdvancedDriver(Driver):
         theirs = f[:, 0] > -EDGE
         # Between turrets the stock is worth more: go in and pass it back out while collecting it.
         reach = max(IN_REACH, self.robot["feeds"] - HOME_FAR)
-        # As long as there is plenty in mid-field, passing that brings home far more: 10.9 balls a second against 2.9,
-        # and a person who did only that had 190 to 250 balls at home for each shift.
-        rich = int((np.abs(floor[:, 0]) < -EDGE).sum()) >= (RICH + 30 if self.raiding else RICH)
         # Taken out of their zone a ball counts twice: they do not score it, and we may.
         of_turret = any(o["turret"] for o in foes)
-        self.hoard = bool(foes) and self.robot["feeds"] - HOME_FAR > -EDGE + 0.5 and len(stock) >= (HOARD_LEFT if self.raiding and self.hoard else HOARD_OF_TURRET if of_turret else HOARD)
-        # A turret moves more by passing on what lies in mid-field, and collects meanwhile: it goes in only for the stock of another one.
-        rich = rich and not (self.hoard and (of_turret or not self.robot["turret"]))
+        self.hoard = bool(foes) and self.robot["feeds"] - HOME_FAR > -EDGE + 0.5 and len(stock) >= (STOLEN if self.hoard and (self.raiding or self.carry) else TO_STEAL)
         steals = reach > -EDGE + 0.5 and bool(foes)            # its passes carry far enough to do so from in there
         enough, scraps = (TURRET_STOCK, TURRET_SCRAPS) if of_turret else (STEAL, STEAL_LEFT)
         nearer = sum(m["x"] > x for m in mates if m["hop"] < 0.75 * m["cap"])
-        self.raiding = bool(theirs.any() and not active and phase.startswith("shift") and foes and not rich
+        self.raiding = bool(theirs.any() and not active and phase.startswith("shift") and foes
                             and (steals or (not self.passing and hop < 0.75 * cap))
                             and (clock > GIVE_UP and (pile >= scraps or self.hoard) if self.raiding else clock > SET_OUT and pile // enough > nearer or self.hoard and clock > HOARD_BY and nearer < 1))
         f = f[theirs if self.raiding else f[:, 0] < (TRENCH_FUEL if phase != "auto" else IN_REACH)]
@@ -1885,6 +1890,10 @@ class AdvancedDriver(Driver):
         # But its aim changes: 4946 went from one ball to the next for a whole shift, and was never on a pass for long.
         self.combing = self.combing + self.b if self.clearing and at_home else 0
         digging = self.leg is None or self.leg["on"] or self.combing > 2 * WATCH
+        # Nor does an opponent in its way mean that there is nothing: 2481 stood against one for 3 seconds, and left 170 balls behind.
+        stopped = any(math.dist((o["x"], o["z"]), (x, z)) < CONTACT + 0.3 for o in foes) and math.hypot(me["vel"][0], me["vel"][2]) < 0.6
+        self.stopped = self.stopped + self.b if stopped and at_home else 0
+        digging = digging and not stopped
         # While it shoots more goes out than comes in, so nothing shows: 604 gave up on 154 balls like that, and drove out for 60 others.
         hidden = hop > 5 and doing(me.get("state")) == "shooting"
         self.gains = (self.gains + [gain] * self.b * (digging and not hidden))[-WATCH:] if self.clearing and at_home and (self.sweeping or not self.firing) else []
@@ -1935,7 +1944,13 @@ class AdvancedDriver(Driver):
             self.over, self.shut = active and not at_home and hop > (slimmer if label in NETS else OVER_LEFT) and not self.pause, 0
             if was_over and not self.over and active and hop < 0.4 * cap:
                 self.fetch = 2
-        loaded = self.over or guard is None and stocking and not at_home and not self.pause and hop > 0 and (self.passing or self.plowing or hop >= (TURRET_LOT if self.robot["turret"] and reach > 0 else 0.75) * cap or (steals and self.raiding and x > 0 and hop > (5 if self.robot["turret"] else 0.5 * cap)))
+        # Too deep in there to pass, it comes back with a proper load and gets rid of all of it: 6328 started its pass five times at the
+        # edge of its reach, each time went for more fuel instead, and had the same 40 balls on board for 11 seconds.
+        was, self.carry = self.carry, bool(steals and not active and guard is None and stocking and hop > CARRIED and (x > S.HUB_X and hop >= (CARRY if self.raiding else TURRET_LOT) * cap or self.carry and x > 0))
+        if self.carry and not was:
+            self.leg = None
+        deep = self.raiding and x > reach and not self.carry
+        loaded = self.over or guard is None and stocking and not at_home and not self.pause and hop > 0 and not deep and (self.passing or self.plowing or self.carry or hop >= (TURRET_LOT if self.robot["turret"] and reach > 0 else 0.75) * cap or (steals and self.raiding and x > 0 and hop > (5 if self.robot["turret"] else 0.5 * cap)))
         low = label not in FLAT and min(abs(x + S.HUB_X), abs(x - S.HUB_X)) < LOWER and abs(z) > 2.2      # hood down: a trench
         # Stealing, it passes from 1.5 m behind their hub line: with its hood down there it stood still for 11 seconds beside 270 balls.
         if low and self.raiding and x > S.HUB_X + LOWER_THERE and not (self.lane and abs(self.lane) == TRENCH):
@@ -1971,10 +1986,28 @@ class AdvancedDriver(Driver):
             for n in self.taken:
                 clear &= (g[:, 0] > -1.4) | (np.abs(g[:, 1] - n) > 1.0)
             g, near_by = g[clear], near_by[clear][:, clear]
-        if not active and phase.startswith("shift") and foes and guard is None and len(g):
+        # A turret takes along what lies within its reach while it passes the load, and nothing beyond that.
+        stays = self.carry
+        if self.carry and self.robot["turret"] and x < reach and reach > S.HUB_X + BESIDE + 0.4 and len(g):
+            within = (g[:, 0] > S.HUB_X + 0.8) & (g[:, 0] < reach - 0.1)
+            if within.sum() >= SCRAPS:
+                g, near_by, stays = g[within], near_by[within][:, within], False
+        # Stealing is emptying their zone: always the densest pile, until little of it is left, and then the next one.
+        if self.raiding and guard is None and len(g):
+            near = apart(g, g) < MOUND
+            m = self.mound
+            left_ = int((np.hypot(g[:, 0] - m[0], g[:, 1] - m[1]) < MOUND).sum()) if m else 0
+            if not m or left_ < max(SCRAPS, MOUND_LEFT * m[2]):
+                i = int(near.sum(1).argmax())
+                m = self.mound = float(g[i, 0]), float(g[i, 1]), int(near[i].sum())
+            of_it = np.hypot(g[:, 0] - m[0], g[:, 1] - m[1]) < MOUND
+            g, near_by = g[of_it], near_by[of_it][:, of_it]
+        else:
+            self.mound = None
+        if not active and phase.startswith("shift") and foes and guard is None and len(g) and not self.raiding:
             o = min(foes, key=lambda o: math.dist((o["x"], o["z"]), (x, z)))
             if o["x"] > -S.HUB_X:
-                close = np.hypot(g[:, 0] - S.HUB_X - (1.2 if self.raiding else -1.5), g[:, 1] - 0.6 * o["z"]) < LOOSE
+                close = np.hypot(g[:, 0] - S.HUB_X + 1.5, g[:, 1] - 0.6 * o["z"]) < LOOSE
                 if close.sum() >= LOOSE_LEFT and not close.all():
                     g, near_by = g[close], near_by[close][:, close]
         # What lies in front of the exits last, and around the bell first what lies beyond the line.
@@ -2039,6 +2072,8 @@ class AdvancedDriver(Driver):
         self.front_rest = max(0, self.front_rest - self.b)
         there_ = floor[(floor[:, 0] > -7.2) & (floor[:, 0] < -5.9) & (np.abs(floor[:, 1] - 0.2) < 1.2)]
         may = active and at_home and phase != "auto" and not self.opens and cap - hop >= 0.5 * AT_FRONT and not spares and not last_call
+        if self.front and self.stopped > 5:                    # somebody stands there: the rest of the stock first
+            self.front, self.front_rest = None, FRONT_REST
         if self.front:
             m, me_speed = self.front, math.hypot(me["vel"][0], me["vel"][2])
             m["age"] += self.b
@@ -2232,7 +2267,7 @@ class AdvancedDriver(Driver):
         elif home or len(g) == 0:
             job = "shoot" if home else "wait"
             tx, tz = place
-        elif loaded and not self.passing:
+        elif loaded and (not self.passing or stays):
             job = "pass"
             tx, tz = (reach - 0.4, math.copysign(min(abs(z), 2.0), z)) if self.raiding and x > S.HUB_X + 0.8 and reach > S.HUB_X + BESIDE + 0.4 else (IN_REACH - 1.0, z)          # from inside their zone if it carries home from there
         else:
@@ -2268,7 +2303,7 @@ class AdvancedDriver(Driver):
             tx = min(tx, self.limit)
 
         note.update(job=job, goal=(tx, tz), at_home=at_home, active=active, early=early, late=late, full=full, home=home, waits=waits, stocking=stocking, loaded=loaded,
-                    last_call=last_call, cleared=cleared, left=left, home_in=home_in, way_home=way_home, gate=gate, shot=shot, sweep=sweep, thief=thief, rich=rich, moving=moving, siege=self.siege,
+                    last_call=last_call, cleared=cleared, left=left, home_in=home_in, way_home=way_home, gate=gate, shot=shot, sweep=sweep, thief=thief, moving=moving, siege=self.siege,
                     ours=int(ours.sum()), out=int((~ours).sum()), wanted=len(g), pile=pile, stock=len(stock), slimmer=slimmer, fill=hop / max(1, cap))
 
         # --- how to get there
@@ -2386,6 +2421,29 @@ class AdvancedDriver(Driver):
                 tx = tx if abs(z) > MOUTH_WIDE else x
         elif label in OPEN_TOP and shower(tx, tz) and not any(math.dist((o["x"], o["z"]), (x, z)) < 1.8 for o in foes):
             tz = math.copysign(MOUTH_WIDE + 0.3, z)            # waiting for one to come out: beside it
+
+        # The game slows a robot that aims, so whoever pushes it takes it along: 2481 aimed for 5 seconds like that and then shot 57 balls
+        # past the hub. Let go, drive clear of it at full speed to one place, and aim there.
+        pusher = min(foes, key=lambda o: math.dist((o["x"], o["z"]), (x, z)), default=None) if active and at_home else None
+        pushed = pusher is not None and math.dist((pusher["x"], pusher["z"]), (x, z)) < CONTACT + 0.2
+        self.shoved = self.shoved + self.b if pushed and self.firing and shot and hop >= self.had and doing(me.get("state")) == "aiming" else max(0, self.shoved - self.b)
+        if self.shoved > SHOVED and not self.clear:
+            ox, oz = pusher["x"], pusher["z"]
+            spots = [(x + far * math.cos(q * math.pi / 8), z + far * math.sin(q * math.pi / 8)) for q in range(16) for far in (BREAKS, 0.8 * BREAKS, 0.6 * BREAKS)]
+            spots = [q for q in spots if -6.6 < q[0] < EDGE - 0.6 and abs(q[1]) < 3.1 and not at_tower(*q) and not behind_tower(*q) and not propped(*q) and not at_tower((x + q[0]) / 2, (z + q[1]) / 2)
+                     and (q[0] - x) * (ox - x) + (q[1] - z) * (oz - z) < 0.5 * math.dist(q, (x, z)) * math.dist((ox, oz), (x, z))]
+            self.shoved = 0
+            if spots:                                          # the farther from the hub's side walls and from whoever pushes, the better
+                self.clear = (*max(spots, key=lambda q: math.dist(q, (ox, oz)) - 0.4 * abs(q[1])), DASHES)
+        if self.clear:
+            tx, tz, left_ = self.clear
+            left_ = min(left_, 0) if math.dist((x, z), (tx, tz)) < 0.4 else left_
+            if left_ > 0:                                      # on its way there; and then it shoots from there, not from beside the pusher again
+                shot = self.shot = False
+            else:
+                tx, tz = (x, z) if left_ == 0 and math.dist((x, z), (tx, tz)) > 0.4 else (tx, tz)
+            self.clear = (tx, tz, left_ - self.b) if left_ > -STAYS_CLEAR and self.firing and active and at_home and self.shoved <= SHOVED else None
+            note["by"].append("gets clear of one that pushes")
 
         # --- the controls
         note["steer"] = tx, tz
