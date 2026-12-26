@@ -6,7 +6,7 @@ import pytest
 
 from frs_ai import field as S
 from frs_ai.advanced import AdvancedDriver
-from test_advanced import bot, match, rival, robot, run
+from test_advanced import spread, bot, match, rival, robot, run
 from test_starts import MIDDLE
 
 
@@ -250,3 +250,39 @@ def test_goes_home_by_the_lane_beside_it_with_a_good_load():
     few = [(-1.7 + 0.1 * (i % 6), -0.6 + 0.2 * (i // 6)) for i in range(48)]
     _, line, _, lane = A.loops(A.np.array(few), -1.5, -1.3, math.pi, 20, 3.9, 0.4, (-2.0, 0.2), 27, 13.0, lambda n: [1.55, -1.55], 34.0)
     assert lane == -1.55, line
+
+
+def shoots(d):
+    """The game's own word for what robot 0 does: while it shoots, what comes in does not show."""
+    def before(i, v):
+        v["robots"][0]["state"] = "SHOOTING" if d.firing and v["robots"][0]["hopperFuel"] > 0 else "INTAKING"
+    return before
+
+
+@pytest.mark.parametrize("label", ["604", "1690", "4414"])
+def test_stays_with_a_large_stockpile_while_it_shoots(label):
+    """It took the hopper going down for finding nothing, and left 154 balls behind the tower for 60 in mid-field."""
+    pile = [(-7.9 + 0.17 * (i % 6), 2.6 + 0.05 * (i // 6)) for i in range(150)]
+    d, v = AdvancedDriver(robot(label)), match([bot(0, label, -6.4, -0.6, hop=60)], pile + spread(3, -1.5, 1.5, -3.0, 3.0), active=True, clock=24.0)
+    me = v["robots"][0]
+    for i in range(112):                                       # it shoots, and what comes in does not show
+        me["state"], me["hopperFuel"] = "SHOOTING", 60 - i // 2
+        d.act(v, me)
+    assert d.clearing and not d.barren
+    me["state"] = "INTAKING"                                   # empty now, and really finding nothing: then it does give up
+    for _ in range(A.WATCH + 40):
+        d.act(v, me)
+    assert d.barren
+
+
+@pytest.mark.parametrize("gone, passes", [((2.3, -3.3), False), ((-3.4, 1.4), True)])
+def test_drives_in_once_nobody_keeps_it_out(gone, passes):
+    """It went on passing from mid-field for 8 seconds of its own shift, long after the opponent had left."""
+    d, v = AdvancedDriver(robot("604")), match([bot(0, "604", -1.2, 2.4, hop=48), rival(*gone, hop=2)], [], active=True, clock=8.0)
+    d.act(v, v["robots"][0])
+    d.over = True
+    d.act(v, v["robots"][0])
+    assert d.over == passes
+    if not passes:
+        run(d, v, 25)
+        assert v["robots"][0]["pos"][0] < -3.9

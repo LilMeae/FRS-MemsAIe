@@ -238,6 +238,7 @@ TIGHT, CAREFUL, TILT = {"4414", "4946"}, 0.6, 0.12
 ENDS = 0.63, 0.41
 TOWER_IN, TOWER_OUT = 2.1, -1.7         # to the side of our tower: where such a sweep has to be in line with the wall
 KEPT_OUT, STAYS = 25, 12                # decisions kept out after which it plans for that; balls at home worth staying in for then
+FREE = 2.0                              # metres an opponent has to be farther from a lane than we are, for it to be free
 SHUT, SHUT_NETS, OVER_LEFT = 40, 25, 4    # decisions kept out before it passes its load over, with only two lanes to choose from; balls it may keep
 DULL = 30                               # decisions; with half a load the next ball comes within one second
 RICH = 100                              # balls in mid-field with which it passes those instead of stealing
@@ -1870,7 +1871,9 @@ class AdvancedDriver(Driver):
         # But its aim changes: 4946 went from one ball to the next for a whole shift, and was never on a pass for long.
         self.combing = self.combing + self.b if self.clearing and at_home else 0
         digging = self.leg is None or self.leg["on"] or self.combing > 2 * WATCH
-        self.gains = (self.gains + [gain] * self.b * digging)[-WATCH:] if self.clearing and at_home and (self.sweeping or not self.firing) else []
+        # While it shoots more goes out than comes in, so nothing shows: 604 gave up on 154 balls like that, and drove out for 60 others.
+        hidden = hop > 5 and doing(me.get("state")) == "shooting"
+        self.gains = (self.gains + [gain] * self.b * (digging and not hidden))[-WATCH:] if self.clearing and at_home and (self.sweeping or not self.firing) else []
         # Shooting at the same time hides what comes in, so then it counts only once the hopper is empty.
         if len(self.gains) == WATCH and sum(self.gains) < SCRAPS and (hop <= 5 or not self.firing and not self.sweeping):
             self.barren, self.gains = BARREN, []
@@ -1906,7 +1909,14 @@ class AdvancedDriver(Driver):
         was_over = self.over
         self.kept_out += self.b * barring
         self.siege = self.siege or self.kept_out > KEPT_OUT        # for the rest of the match: they will do it again
-        if self.over or self.shut > (SHUT_NETS if len(self.open) < len(LANES) else SHUT):
+        # Whoever kept it out is not at every lane now: in through the one it gets to well before them, and not passing on out here.
+        free = self.over and any(math.dist((x, z), (-S.HUB_X, n)) + FREE < min((math.dist((o["x"], o["z"]), (-S.HUB_X, n)) for o in foes), default=99.0)
+                                 for n in self.open if (-S.HUB_X, n) not in self.banned)
+        if free:
+            self.over, self.shut = False, 0
+            for n in self.open:
+                self.avoid.pop(n, None)
+        elif self.over or self.shut > (SHUT_NETS if len(self.open) < len(LANES) else SHUT):
             self.over, self.shut = active and not at_home and hop > (slimmer if label in NETS else OVER_LEFT) and not self.pause, 0
             if was_over and not self.over and active and hop < 0.4 * cap:
                 self.fetch = 2
