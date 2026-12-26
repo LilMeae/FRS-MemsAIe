@@ -221,3 +221,32 @@ def test_leans_on_the_wall_while_fuel_lies_against_it():
             outs += run(d, v, 1)
             why += d.note["by"]
         assert any("leans on the wall" in q for q in why) == leans, why
+
+
+@pytest.mark.parametrize("label", ["1690", "971", "2056"])
+@pytest.mark.parametrize("z", [2.25, 2.7, -2.36, 3.3])
+def test_passes_what_it_steals_instead_of_standing_there(label, z):
+    """In front of a trench in their zone it kept its hood down, and stood still for 11 seconds with 11 balls beside 270 others."""
+    stock = [(5.2 + 0.2 * (i % 14), -3.6 + 0.3 * (i // 14)) for i in range(270)]
+    d, v = AdvancedDriver(robot(label)), match([bot(0, label, 5.3, z, hop=20), rival(7.5, -z, hop=40, state="SHOOTING")], stock, active=False, clock=20.0)
+    outs = run(d, v, 50)
+    assert sum(a[4] for a in outs) >= 10
+
+
+@pytest.mark.parametrize("side", [1, -1])
+def test_stands_in_front_of_the_trench_before_the_opponent_is_there(side):
+    """It waited near the bump until the other was 1.7 m from the hub line, half a second before it was through."""
+    d, foe = AdvancedDriver(robot("254")), rival(-1.8, 3.4 * side, hop=30, vel=(3.6, 0.0))
+    v = match([bot(0, "254", S.HUB_X + 1.15, 1.3 * side, hop=50), foe], [], active=False, clock=18.0)
+    me = v["robots"][0]
+    while foe["pos"][0] < S.HUB_X - 0.9:
+        run(d, v, 1)
+        foe["pos"][0] += 0.36
+    assert me["pos"][0] > S.HUB_X and abs(me["pos"][2] - 3.4 * side) < 0.75, me["pos"]
+
+
+def test_goes_home_by_the_lane_beside_it_with_a_good_load():
+    """In the second cycle of auto it stood at the left bump with 27 balls, and drove round to the right one for 19 more."""
+    few = [(-1.7 + 0.1 * (i % 6), -0.6 + 0.2 * (i // 6)) for i in range(48)]
+    _, line, _, lane = A.loops(A.np.array(few), -1.5, -1.3, math.pi, 20, 3.9, 0.4, (-2.0, 0.2), 27, 13.0, lambda n: [1.55, -1.55], 34.0)
+    assert lane == -1.55, line

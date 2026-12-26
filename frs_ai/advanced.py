@@ -59,6 +59,7 @@ AT_EXITS, EARLY_ONE, LOOP_LOAD = -1.4, 0.35, 45
 # The end of auto: so many seconds before it, it leaves with this share of a load at most, and stands as deep in mid-field as it may when the bell
 # rings. Then and on the first trip after it goes for what lies beyond the line, which the opponents would have at their door.
 BELL, BELL_LEFT, DEEP_FROM = 2.4, 0.12, 0.0
+BESIDE_IT, BESIDE_WORTH = 1.4, 1.25     # so near a lane, and so much more a loop that ends there is worth
 BESIDE = 1.3                            # this close to a hub line there is no room to change lanes
 MOUTH = 1.8                             # where to line up for a lane, metres before the hub line
 EXIT = 1.1                               # where to wait at an exit of our zone while shooting: still inside
@@ -72,6 +73,7 @@ FLAT = {"9785", "9496"}                 # every other robot raises its hood to s
 TOO_TALL = {"604", "4946"}               # their cards do not say so, but in 15 tries neither ever got through a trench
 BARRED = 60                             # decisions to stay out of the trenches after getting stuck at a bar
 READY = 2.6                             # have the intake out this far before the hub line: some hit the bar with it in
+LOWER_THERE = 1.2                       # and only this far in their zone, as long as it steals there and is not on its way out
 LOWER = 2.0                             # so it stops shooting this far from the hub line, in front of a trench
 SQUARE, CROOKED, HALT = 3.2, 0.3, 1.45     # in line with a trench from this far before the hub line; more radians off than this it is not; and waits here until it is
 SPARE = 6                               # balls it may still pick up between choosing a trench and reaching the bar
@@ -249,6 +251,8 @@ SPENT, ENDING = 0.2, 0.45               # a shooter with this share of a load le
 HEAVY = 0.5                             # defend with at least this share of the hopper full: a heavy robot is hard to push
 NEUTRAL, NEUTRAL_BUMPS, COMMITTED = 1.3, 0.8, 1.7      # to either side while it has not chosen a lane, and if it can only take the bumps; this near the hub line it has
 REFILLS = 1.5                           # seconds longer that one shoots who has a stockpile beside it
+# One that comes along the side wall is heading for the trench: seen from this far off the hub line, the post is in front of it, in reach of the bump.
+SEES_TRENCH, AT_TRENCH, BY_WALL, HEADS_IN = 4.5, 3.1, 2.4, 1.2     # and coming at so many metres a second
 CLOSE_BY, LEAN_TO, LEANS = 2.4, 0.6, 2.3      # nearer the hub line than this it follows this share of the other's distance to the middle, up to so far
 STAND_HUB, THEIR_PACE = 1.4, 3.5         # metres from the hub line in front of the hub itself; metres a second they come at
 # Collecting or passing in their shift it stays loosely near the opponent, as people do: within this of where that one goes home, if there
@@ -614,7 +618,9 @@ def loops(g, x, z, yaw, room, speed, limit, vel, had, fire, way_in, rate, keep=N
         load = had + np.minimum((takes * counts).sum(1), max(1, room))
         whole = before + time[:, -1] + (MOUTH + EXIT) / speed + load / fire + SETTLE + BACK_OUT
         pushed = corral * ((1 - SHARE) * thick[i, k] * ds * np.cos(th)).sum(1) if corral else 0.0
-        worth = np.maximum(0.01, load - pushed) / whole * np.where(e == keep, KEEPS_LANE if had >= 0.4 * (had + room) else 1.08, 1.0) * np.where(pace_.min(1) < NO_HAIRPIN, 0.93, 1.0) * np.where(bend.max(1) > DOUBLES_BACK, 0.75, 1.0)
+        # With a good load on board and a lane right beside it: home there, and not all the way back to one on the other side.
+        here = np.where(np.abs(e - z) < BESIDE_IT, BESIDE_WORTH, 1.0) if had >= 0.4 * (had + room) and -2.6 < x < 0.5 else 1.0
+        worth = np.maximum(0.01, load - pushed) / whole * np.where(e == keep, KEEPS_LANE if had >= 0.4 * (had + room) else 1.08, 1.0) * here * np.where(pace_.min(1) < NO_HAIRPIN, 0.93, 1.0) * np.where(bend.max(1) > DOUBLES_BACK, 0.75, 1.0)
         kept = np.flatnonzero(fine)
         return worth, kept, load, whole, px, pz, ds, pace_, e
     tries = wx, wz, h, e, np.ones(len(wx)), np.ones(len(wx))
@@ -1422,8 +1428,13 @@ class AdvancedDriver(Driver):
         lane = min(o["lanes"], key=lambda w: abs(az - w))
         neutral = NEUTRAL if len(o["lanes"]) == 4 else NEUTRAL_BUMPS
         off = abs(ax - S.HUB_X)
+        comes = o["vx"] * beyond                               # towards the hub line, and where it will be there
+        there = az + o["vz"] * min(1.0, max(0.0, off - 0.6) / max(1.0, comes))
+        walls = any(n * az > 0 and abs(n) == TRENCH for n in o["lanes"]) and abs(az) > BY_WALL and (ox - S.HUB_X) * beyond < 0
         if off < COMMITTED and abs(az - lane) < 0.7:
             self.post = lane
+        elif walls and off < SEES_TRENCH and (comes > HEADS_IN or self.post is not None and abs(self.post) >= AT_TRENCH and comes > -0.5) and abs(there) > BY_WALL and there * az > 0:
+            self.post = math.copysign(AT_TRENCH, az)
         elif self.post in LANES and off < COMMITTED + 0.6 and abs(az - self.post) < 0.9:
             pass                                               # still at that lane
         elif off < CLOSE_BY:                                   # it left the lane: back beside the hub at once, leaning to where it goes
@@ -1901,6 +1912,9 @@ class AdvancedDriver(Driver):
                 self.fetch = 2
         loaded = self.over or guard is None and stocking and not at_home and not self.pause and hop > 0 and (self.passing or self.plowing or hop >= (TURRET_LOT if self.robot["turret"] and reach > 0 else 0.75) * cap or (steals and self.raiding and x > 0 and hop > (5 if self.robot["turret"] else 0.5 * cap)))
         low = label not in FLAT and min(abs(x + S.HUB_X), abs(x - S.HUB_X)) < LOWER and abs(z) > 2.2      # hood down: a trench
+        # Stealing, it passes from 1.5 m behind their hub line: with its hood down there it stood still for 11 seconds beside 270 balls.
+        if low and self.raiding and x > S.HUB_X + LOWER_THERE and not (self.lane and abs(self.lane) == TRENCH):
+            low = False
         # One without a turret would have to face home for it: first it pushes the fuel together, then it passes while it plows.
         self.passing = loaded and not (self.gather and not self.robot["turret"]) and x < (reach if self.raiding or self.passing else IN_REACH) and not (low and (self.lane is None or abs(self.lane) == TRENCH or min(abs(x + S.HUB_X), abs(x - S.HUB_X)) < 1.7))
         if self.b or not self.passing:                         # whether balls come out shows only from one beat to the next
@@ -2193,7 +2207,7 @@ class AdvancedDriver(Driver):
             tx, tz = place
         elif loaded and not self.passing:
             job = "pass"
-            tx, tz = (reach - 0.4, z) if self.raiding and x > S.HUB_X + 0.8 and reach > S.HUB_X + BESIDE + 0.4 else (IN_REACH - 1.0, z)          # from inside their zone if it carries home from there
+            tx, tz = (reach - 0.4, math.copysign(min(abs(z), 2.0), z)) if self.raiding and x > S.HUB_X + 0.8 and reach > S.HUB_X + BESIDE + 0.4 else (IN_REACH - 1.0, z)          # from inside their zone if it carries home from there
         else:
             # A robot without a turret is turned towards home while it passes, so it collects only what lies the other way.
             facing_home = self.passing and not self.robot["turret"] and aims is not None

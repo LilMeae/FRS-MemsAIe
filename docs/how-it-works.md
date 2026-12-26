@@ -153,6 +153,7 @@ One round takes about 3 minutes, because matches run in real time. Expect improv
 - **The last balls:** with three left (or 4 % of a load) it stops shooting and goes, and keeps them for the next trip. If it can shoot on the move and leaves by a bump, it drives off 0.3 seconds before the last ball. Neither applies in auto or when there is no time for another trip.
 - **Clearing up beside a turret:** a robot without a turret leaves the fuel at home to a partner with one. It takes of it only when there is more than the turret can still shoot (7 balls a second), and only at the end of the shift, with no time left for a trip out, or while there is next to nothing in mid-field.
 - **One defender in each part of the field:** two in mid-field, or two in their zone, are in each other's way. The one nearest to an opponent stays, the other does something else. A turret leaves defending to a partner without one and passes, as long as there are 15 balls to pass.
+- **Keeping opponents out of the trenches:** one that comes along the side wall and fits under the trench is heading for it. From 4.5 m before the hub line on, the driver's post is in front of that trench, and not beside the hub.
 - **Robots nobody drives:** an opponent that has not moved or shot for 8 seconds is not defended against.
 - **Climbing:** never. Neither hand-written driver can: `hardcoded.py` always sends Climb as off.
 
