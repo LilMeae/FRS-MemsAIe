@@ -19,9 +19,11 @@ from .browser import Window
 from .driver import Driver
 from .paths import RUNS
 from .robots import BLOCKER
+from .starts import kept_apart
 from .stats import HZ, Pace, Tracker, play_row, record, rough, total
 
 DRIVERS = {"driver": Driver, "advanced": AdvancedDriver}
+BOARD = {}                                                     # by the game's number of the robot; see AdvancedDriver.tells
 RATED, FASTEST = {"advanced"}, 60        # drivers that can decide more than 10 times a second; the game itself moves on 60 times a second
 FIRST_WINDOW = 10                       # as in play.py: well clear of the training windows
 
@@ -51,6 +53,8 @@ async def drive(win, robot, seconds=175.0, mode="singleplayer", name="driver", h
         raise ValueError(f"the {name} driver cannot decide {hz} times a second")
     await (win.start_solo(robot) if mode == "singleplayer" else win.wait_match())
     driver, special, intake, seen, pace = DRIVERS[name](robot), live.Special(), live.Intake(), Tracker(), Pace(hz)
+    if getattr(driver, "board", 0) is None:                    # our robots in one room tell each other where they are going
+        driver.board = BOARD
     now, beat, since, pressed = time.perf_counter(), 1, 0.0, None      # beat: a tenth of a second is over; since: seconds since the last one; pressed: when the special was
     keep_logs = thoughts.KEEP if keep_logs is None else keep_logs
     log, result = thoughts.Log(robot, mode, hz, keep_logs) if keep_logs and isinstance(driver, AdvancedDriver) else None, None
@@ -157,8 +161,10 @@ async def join(code, robots, wait, name="driver", hz=HZ, keep_logs=None):
             print(f"{r['label']} joined {code} and is ready (hand-written driver: {name})", flush=True)
         print("Start the match whenever you like.", flush=True)
 
+        async with (kept_apart(wins) if name == "advanced" else contextlib.nullcontext()):
+            await asyncio.gather(*(w.wait_match(wait) for w in wins))
+
         async def one(w, r):
-            await w.wait_match(wait)
             return await drive(w, r, mode="private_room", name=name, hz=hz, keep_logs=keep_logs)
         for i in await asyncio.gather(*(one(w, r) for w, r in zip(wins, robots))):
             keep(i, name, True)

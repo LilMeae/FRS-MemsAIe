@@ -26,7 +26,7 @@ NAME = re.compile(r"\d{4}-\d\d-\d\d_\d{6}_[A-Za-z0-9-]+\.jsonl(\.gz)?")
 FUEL = 0.2                              # seconds between two pictures of the fuel
 LABEL = {r["team"]: r["label"] for r in ALL}
 # What the driver remembers but nobody needs to see: long lists, or what is shown in another way.
-HIDDEN = {"robot", "note", "last", "sticks", "leg", "hist", "skip", "heap", "yields", "gains", "partners", "near_out", "ahead", "track", "pours", "t", "b", "late", "since_beat", "goal", "vain", "noting", "id", "going", "flow", "saw", "saw_v", "lying", "choice", "takes", "spots"}
+HIDDEN = {"robot", "board", "note", "last", "sticks", "leg", "hist", "skip", "heap", "yields", "gains", "partners", "near_out", "ahead", "track", "pours", "t", "b", "late", "since_beat", "goal", "vain", "noting", "id", "going", "flow", "saw", "saw_v", "lying", "choice", "takes", "spots"}
 
 
 def tidy(v):
@@ -70,7 +70,7 @@ def headline(d, foes):
         if not n.get("shooting"):
             return "Driving to where it can shoot"
         return {"shoot": "Shooting", "creep": "Shooting, and creeping into a pile"}.get(job, f"Shooting on the way to the {lane_name(n['goal'][1])}")
-    return {"gather": f"Pushing fuel together at the wall, in front of the {lane_name((getattr(d, 'gather', None) or {}).get('lane', 0))}", "plow": f"Pushing fuel into the {lane_name(d.plowing or 0)}", "line up": f"Lining up in front of the {lane_name(n['goal'][1])}", "pass": "Driving to where it can pass",
+    return {"sweep the tower": "Clearing up in front of our tower", "gather": f"Pushing fuel together at the wall, in front of the {lane_name((getattr(d, 'gather', None) or {}).get('lane', 0))}", "plow": f"Pushing fuel into the {lane_name(d.plowing or 0)}", "line up": f"Lining up in front of the {lane_name(n['goal'][1])}", "pass": "Driving to where it can pass",
             "pass over": "Passing its load home over an opponent", "wait for them": "Waiting where an opponent has to come out",
             "under the tower": "Sweeping the wall behind the tower"}.get(job, "Nothing to do: driving to its shooting spot")
 
@@ -317,6 +317,22 @@ WORDS = {
     "note.siege": (MEMORY, "Expects to be kept out", "It was kept out before in this match, so it carries less and stays home longer"),
     "self.siege": (MEMORY, "Remembers being kept out", "For the rest of the match"),
     "self.auto": (MEMORY, "Autonomous period", ""),
+    "self.begins": (MEMORY, "Where it started (z)", "In auto with partners it keeps to that side"),
+    "self.share": (COLLECT, "Its strip of mid-field (z)", "In auto with partners, as long as enough lies in it"),
+    "self.opens": (COLLECT, "Empties the depot first", "One turret of three does, so that it comes and goes at other times than the others"),
+    "self.coming": (MEMORY, "Lanes a loaded partner comes in by", "It goes first: others wait, or take another lane"),
+    "self.blocked": (MEMORY, "Lanes a shooting partner stands in", "Coming home it takes another one if it can"),
+    "self.gave": (MEMORY, "How long a partner has been coming in", "In tenths of a second. After 2.5 seconds it no longer waits"),
+    "self.aside": (MEMORY, "Steps aside to", "Out of the way of a loaded partner, while it shoots"),
+    "self.out_for": (MEMORY, "How long its intake has been out (s)", "Four robots hit a trench's bar with it folded"),
+    "self.unfolds": (MEMORY, "Puts its intake out for a trench", "While it still shoots, or it would have to wait at the bar"),
+    "self.swerve": (MEMORY, "Goes round a partner by (radians)", "Off its way, to keep clear of one that stands or drives there"),
+    "self.behind": (MEMORY, "How long it has been going round partners", "In tenths of a second: it comes nearer the longer that takes"),
+    "self.front": (COLLECT, "Pass along the front of our tower", "Fuel collects there that no other pass reaches"),
+    "self.front_rest": (MEMORY, "Next sweep of the tower in", "Tenths of a second"),
+    "self.leaving": (MEMORY, "Drives off with the last balls", "It shoots them on the way out"),
+    "self.dozing": (MEMORY, "How long each opponent has not moved", "By number: where it was last seen moving, and tenths of a second since. After 8 seconds it is not defended against"),
+    "self.gone_out": (MEMORY, "Has left its starting place", "Until then it leaves by the lane it stands at"),
     "self.swept": (MEMORY, "First auto load is in", ""),
     "self.thin": (LANES_, "Thin side ahead for (0.1 s)", "Past a defender, sideways and with the intake in: less of it to hit"),
     "self.corral": (COLLECT, "Balls count that it pushes home", "On the first sweep of auto: round behind the fuel, and home through it"),

@@ -70,6 +70,31 @@ STATE_JS = """() => {
     drivers: (v.drivers || []).map(d => ({robot: d.robot, fuel: d.fuel ?? null, fed: d.fed ?? null}))});
 }"""
 
+# The lobby's field map. It is drawn in metres; every robot is a mark on it, and a driver may drag its own along the starting strip.
+MARKS_JS = """() => {
+  const map = document.querySelector("svg[aria-label^='Field map']");
+  if (!map) return null;
+  const out = {own: null, blue: [], red: []};
+  for (const g of map.querySelectorAll('g[transform*="translate"]')) {
+    const at = (g.getAttribute('transform').match(/translate\\(([-\\d.e]+)[ ,]+([-\\d.e]+)/) || []).slice(1).map(Number), box = g.querySelector('rect');
+    if (at.length < 2 || !box) continue;
+    const look = box.getAttribute('stroke') || '';
+    if (look.includes('blue')) out.blue.push(at); else if (look.includes('red')) out.red.push(at); else out.own = at;
+  }
+  return out;
+}"""
+DRAG_JS = """([x, z]) => {
+  const map = document.querySelector("svg[aria-label^='Field map']");
+  const own = map && [...map.querySelectorAll('g.cursor-grab')].find(g => !/blue|red/.test((g.querySelector('rect') || g).getAttribute('stroke') || ''));
+  if (!own) return false;
+  const m = map.getScreenCTM(), r = own.getBoundingClientRect(), a = [r.x + r.width / 2, r.y + r.height / 2], b = [m.a * x + m.e, m.d * z + m.f];
+  const send = (to, kind, k, buttons) => to.dispatchEvent(new PointerEvent(kind, {bubbles: true, cancelable: true, composed: true, pointerId: 1, pointerType: 'mouse',
+    isPrimary: true, button: 0, buttons, clientX: a[0] + (b[0] - a[0]) * k, clientY: a[1] + (b[1] - a[1]) * k}));
+  send(own, 'pointerdown', 0, 1);
+  for (let i = 1; i <= 5; i++) send(map, 'pointermove', i / 5, 1);
+  send(map, 'pointerup', 1, 0);
+  return true;
+}"""
 INPUT_JS = """(a) => {
   window.__bot = a;
   const g = window.__frsHook && window.__frsHook.findGame();
@@ -214,6 +239,23 @@ class Window:
         await self.click("JOIN")
         await self.room_robot(robot)
         await self.click("READY UP", timeout=15000)
+
+    async def lobby(self, tab):
+        """In the lobby: what the SEATS tab says, or the marks on the FIELD tab: {"own": (x, z), "blue": [...], "red": [...]}."""
+        if await self.page.get_by_role("tab", name=re.compile(rf"^\s*{tab}\s*$", re.I)).count():      # a wide window shows the seats all the time
+            await self.click(tab, timeout=2000, role="tab")
+        if tab == "SEATS":
+            return await self.text()
+        for _ in range(10):
+            marks = await self.page.evaluate(MARKS_JS)
+            if marks and marks["own"]:
+                return marks
+            await asyncio.sleep(0.1)
+        return None
+
+    async def move_mark(self, x, z):
+        """On the FIELD tab: drag the mark of our own robot to where it is to start. The game keeps it on the starting strip."""
+        return await self.page.evaluate(DRAG_JS, [x, z])
 
     async def start_room(self, players):
         """Host only: wait until everyone is seated and ready, then start (never FORCE START)."""

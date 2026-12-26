@@ -120,7 +120,7 @@ Brings bots into a private room you created. They ready up and wait; you start t
 | `--rate N` | 60; with more than two bots 120 shared between them | As for [play](#play) |
 | `--watch`, `--keep-logs N` | | As for [play](#play). Every bot writes a log of its own |
 
-The game decides which alliance each bot joins.
+The game decides which alliance each bot joins. With `--model advanced` bots that share an alliance spread out on the lobby's field map by themselves; drag your own robot to its place before you start, and they take the others.
 
 ## robots
 
