@@ -2,6 +2,7 @@
 import asyncio
 import gzip
 import json
+import math
 import random
 import threading
 import urllib.error
@@ -64,7 +65,7 @@ def test_what_it_sent_counts_by_time_not_by_decisions():
 def test_stick_pressure_and_waiting_last_as_long_at_any_rate(hz):
     """It barely moves for a second and a half: then it is stuck, whatever the rate."""
     d = AdvancedDriver(robot("254"), hz)
-    v = match([bot(0, "254", -1.0, 0.5, hop=10)], [(1.5, 0.5)] * 30, active=True)
+    v = match([bot(0, "254", -1.0, 0.5, hop=10, yaw=math.pi)], [(1.5, 0.5)] * 30, active=True)
     ticks = 0
     while not d.escape[0] and ticks < 10 * hz:
         d.advise(v, v["robots"][0])

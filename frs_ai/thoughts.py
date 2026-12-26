@@ -26,7 +26,7 @@ NAME = re.compile(r"\d{4}-\d\d-\d\d_\d{6}_[A-Za-z0-9-]+\.jsonl(\.gz)?")
 FUEL = 0.2                              # seconds between two pictures of the fuel
 LABEL = {r["team"]: r["label"] for r in ALL}
 # What the driver remembers but nobody needs to see: long lists, or what is shown in another way.
-HIDDEN = {"robot", "note", "last", "sticks", "leg", "hist", "skip", "heap", "yields", "gains", "partners", "t", "b", "late", "since_beat", "goal", "vain", "noting", "id", "going", "flow", "saw", "saw_v", "lying", "choice", "takes", "spots"}
+HIDDEN = {"robot", "note", "last", "sticks", "leg", "hist", "skip", "heap", "yields", "gains", "partners", "near_out", "ahead", "track", "pours", "t", "b", "late", "since_beat", "goal", "vain", "noting", "id", "going", "flow", "saw", "saw_v", "lying", "choice", "takes", "spots"}
 
 
 def tidy(v):
@@ -62,7 +62,7 @@ def headline(d, foes):
     if job == "collect" and leg:
         return f"{'Passing and collecting' if d.passing else 'Shooting and collecting' if n.get('shooting') else 'Stealing' if d.raiding else 'Collecting'} {zone(leg['to'][0])}"
     lane = f" by the {lane_name(d.lane)}" if d.lane else ""
-    if job in ("shoot", "shoot and leave", "creep"):
+    if job in ("shoot", "shoot and leave", "creep", "loop home"):
         if not n["at_home"]:
             return f"Driving home to shoot{lane}"
         if not n["active"]:
@@ -70,7 +70,7 @@ def headline(d, foes):
         if not n.get("shooting"):
             return "Driving to where it can shoot"
         return {"shoot": "Shooting", "creep": "Shooting, and creeping into a pile"}.get(job, f"Shooting on the way to the {lane_name(n['goal'][1])}")
-    return {"plow": f"Pushing fuel into the {lane_name(d.plowing or 0)}", "line up": f"Lining up in front of the {lane_name(n['goal'][1])}", "pass": "Driving to where it can pass",
+    return {"gather": f"Pushing fuel together at the wall, in front of the {lane_name((getattr(d, 'gather', None) or {}).get('lane', 0))}", "plow": f"Pushing fuel into the {lane_name(d.plowing or 0)}", "line up": f"Lining up in front of the {lane_name(n['goal'][1])}", "pass": "Driving to where it can pass",
             "pass over": "Passing its load home over an opponent", "wait for them": "Waiting where an opponent has to come out",
             "under the tower": "Sweeping the wall behind the tower"}.get(job, "Nothing to do: driving to its shooting spot")
 
@@ -106,7 +106,7 @@ def reasons(d, foes):
         if n["thief"]:
             add("An opponent is after our stock, so it shoots from beside it.")
     if job == "collect" and leg:
-        way = "one smooth bend" if leg.get("path") else "the wall behind the tower" if leg["under"] else "a straight pass"
+        way = "a loop that ends in front of the " + lane_name(leg["lane"]) if leg.get("lane") else "one smooth bend" if leg.get("path") else "the wall behind the tower" if leg["under"] else "a straight pass"
         add(f"{leg['count']} balls lie on {way}" + ("" if leg["on"] else ", which it is driving to") + ".")
         j = n.get("judge")
         if j and n["active"]:
@@ -279,6 +279,11 @@ WORDS = {
     "note.early": (SITUATION, "Hub opens soon", "Close enough to line up already"),
     "note.late": (SITUATION, "Hub just closed", "Balls still count for two seconds"),
     "note.pays": (COLLECT, "Balls a second for this whole trip", "It goes home once collecting on brings in less than that"),
+    "self.combing": (COLLECT, "Clearing up at home for (0.1 s)", "Without a break; after 6 seconds it checks whether that still brings in enough"),
+    "self.out": (COLLECT, "Lane its next loop begins at", "While it is still at home: the lane out and the loop behind it are chosen together"),
+    "self.taken": (LANES_, "Lanes left to a partner", "It has a load and is about to go home through there"),
+    "self.heading": (COLLECT, "Lane its loop leads to", "A trip is one line from here through the fuel and into this lane"),
+    "self.looped": (COLLECT, "At the end of a loop, with a load", "Then it goes home"),
     "self.outside": (COLLECT, "Outside for (0.1 s)", "Since it left our zone"),
     "note.left": (SITUATION, "Seconds left to score", "Until our hub closes for good or for a shift"),
     "note.at_home": (SITUATION, "In our zone", ""),
@@ -366,6 +371,7 @@ WORDS = {
     "self.avoid": (LANES_, "Lanes to keep out of (0.1 s)", "It was held up in them"),
     "self.banned": (LANES_, "Lanes that would be a blockade", "Hub line and lane"),
     "self.plowing": (LANES_, "Lane it plows", ""),
+    "self.gather": (LANES_, "Stroke towards a wall", "From, to and lane of the run that pushes fuel together for a plow"),
     "self.plowed": (LANES_, "Plows no more for (0.1 s)", "It has just let go of a load of fuel in front of a trench"),
     "self.lined": (LANES_, "Behind what it plows", "In line with the trench, pushing"),
     "self.shutters": (LANES_, "Opponent at our exits for (0.1 s)", "Then what lies about at home is worth more than a trip"),
