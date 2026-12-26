@@ -328,6 +328,8 @@ WORDS = {
     "self.unfolds": (MEMORY, "Puts its intake out for a trench", "While it still shoots, or it would have to wait at the bar"),
     "self.swerve": (MEMORY, "Goes round a partner by (radians)", "Off its way, to keep clear of one that stands or drives there"),
     "self.behind": (MEMORY, "How long it has been going round partners", "In tenths of a second: it comes nearer the longer that takes"),
+    "self.fence": (COLLECT, "Its part of mid-field in auto", "Its way stays between these two, so that it does not meet its partner"),
+    "self.passes_": (MEMORY, "Balls in mid-field it could pass", "With enough of them a turret leaves defending to a partner without one"),
     "self.front": (COLLECT, "Pass along the front of our tower", "Fuel collects there that no other pass reaches"),
     "self.front_rest": (MEMORY, "Next sweep of the tower in", "Tenths of a second"),
     "self.leaving": (MEMORY, "Drives off with the last balls", "It shoots them on the way out"),

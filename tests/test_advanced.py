@@ -741,7 +741,7 @@ def test_leaves_the_last_few_balls_that_do_not_come_out():
 
 
 def test_puts_the_intake_out_before_a_trench():
-    v, d, seen = match([bot(0, "9785", -7.0, -3.3)], spread(90, -2.4, -0.5, -3.5, -2.0), clock=20.0), AdvancedDriver(robot("9785")), 0
+    v, d, seen = match([bot(0, "9785", -7.0, -3.3)], spread(50, -3.6, -2.7, -3.6, -3.2) + spread(60, -2.4, -0.5, -3.05, -2.0), clock=20.0), AdvancedDriver(robot("9785")), 0
     for _ in range(30):
         x = v["robots"][0]["pos"][0]
         a = run(d, v, 1)[0]
@@ -2084,12 +2084,12 @@ def turning(rate=6.0):
 
 @pytest.mark.parametrize("label,x,z,ahead", [("254", -5.5, 0.7, -1), ("254", -5.3, 1.6, -0.8), ("7558", -5.5, -1.2, -1), ("1678", -5.2, -1.6, -1), ("2910 V2", -5.5, 0.8, -1), ("254", -5.2, 1.9, 1)])
 def test_leaves_through_the_trench_with_the_intake_ahead(label, x, z, ahead):
-    """Fuel gathers under a trench and along the wall: with nobody there it goes that way, and takes it in.
+    """Fuel gathers under a trench: with nobody there it goes that way, and takes it in. Not what lies along the wall behind it.
 
     These are places it left from with its back first in live matches: lining up it steered slightly backwards, and took that
     for the way home."""
     side = math.copysign(1, z)
-    v = match([bot(0, label, x, z, hop=0)], [(-3.9 + 0.2 * i, 3.5 * side) for i in range(16)] + spread(120, -1.5, 2.5, -3.4, 3.4), active=True, clock=20.0)
+    v = match([bot(0, label, x, z, hop=0)], [(-4.7 + 0.12 * i, 3.5 * side) for i in range(16)] + spread(120, -1.5, 2.5, -3.0, 3.0), active=True, clock=20.0)
     me, d, turn, ways = v["robots"][0], AdvancedDriver(robot(label)), turning(), []
     for way in (0.0, math.pi):                                # whichever of the two is this heading
         me["quat"] = [0, math.sin(way / 2), 0, math.cos(way / 2)]

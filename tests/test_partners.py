@@ -6,7 +6,7 @@ import pytest
 
 from frs_ai import field as S
 from frs_ai.advanced import AdvancedDriver
-from test_advanced import bot, match, robot, run
+from test_advanced import bot, match, rival, robot, run
 from test_starts import MIDDLE
 
 
@@ -98,7 +98,7 @@ def test_no_constant_is_defined_twice():
 def test_intake_is_out_before_it_reaches_the_bar(label):
     """Folded it hits the bar: shooting beside a trench, all its fuel behind that, it never drives at the bar too soon."""
     d, out, at_bar, farthest = AdvancedDriver(robot(label)), 0.0, [], -9.0
-    v = match([bot(0, label, -5.0, -3.3, hop=6, state="SHOOTING")], [(-3.0 + 0.1 * (i % 8), -3.6 + 0.1 * (i // 8)) for i in range(48)], active=True, clock=24.0, phase="shift2")
+    v = match([bot(0, label, -5.0, -3.3, hop=6, state="SHOOTING")], [(-3.5 + 0.1 * (i % 8), -3.6 + 0.1 * (i // 8)) for i in range(48)] + [(-1.0, -2.8 + 0.05 * i) for i in range(20)], active=True, clock=24.0, phase="shift2")
     d.stow = True                                              # it has been shooting for a while
     for _ in range(50):
         a, x = run(d, v, 1)[0], v["robots"][0]["pos"]
@@ -156,3 +156,68 @@ def test_two_do_not_plow_into_the_same_trench():
         return d.plowing
     import time
     assert lane(None) == 3.4 and lane({1: (time.monotonic(), [(0.0, 0.0)] * len(A.LOOKS_ON), 3.4)}) == -3.4
+
+
+# Notes from watching a 2v2
+@pytest.mark.parametrize("label", ["254", "1690", "9785"])
+@pytest.mark.parametrize("side", [1, -1])
+def test_the_first_swipe_of_auto_stays_on_its_own_side(label, side):
+    """Both swept all across mid-field and met in the middle."""
+    heap = [(-0.8 + 0.15 * i, -2.3 + 0.15 * k) for i in range(12) for k in range(32)]
+    d = AdvancedDriver(robot(label))
+    v = match([bot(0, label, -3.8, 3.4 * side, hop=8), bot(1, "254", -3.8, -3.4 * side, hop=8)], heap, active=True, clock=20.0, phase="auto")
+    seen = []
+    for _ in range(35):
+        run(d, v, 1, seen)
+        v["clock"] -= 0.1
+        if v["robots"][0]["pos"][0] < -3.9:
+            break
+    assert min(z * side for _, z in seen) > -0.25
+    assert max(x for x, _ in seen) > -0.2 and v["robots"][0]["hopperFuel"] >= 35
+
+
+def test_a_turret_passes_while_a_partner_defends():
+    foe = rival(1.4, 1.5, hop=60, vel=(1.0, 0.0))
+    def target(label, *partners):
+        d, v = AdvancedDriver(robot(label)), match([bot(0, label, 2.2, 1.2, hop=40), *partners, foe], MIDDLE, active=False, clock=18.0)
+        for _ in range(8):
+            d.act(v, v["robots"][0])
+        return d.target
+    assert target("1690", bot(1, "254", 0.0, -2.0, hop=40)) is None
+    assert target("254", bot(1, "1690", 2.6, 1.9, hop=40)) is not None      # a turret beside it does not count as defending
+    assert target("1690", bot(1, "2056", 0.0, -2.0, hop=40)) == target("1690")          # only turrets: as ever
+
+
+def test_drives_right_along_the_side_wall():
+    row = [(-1.6 + 0.12 * i, 3.95) for i in range(28)] + [(-1.6 + 0.12 * i, 3.75) for i in range(28)]
+    line = A.loops(A.np.array(row), -1.8, 1.55, 0.0, 60, 3.6, 9.0, (2.5, 0.0), 0, 22.0, lambda n: list(A.LANES), 34.0)[1]
+    assert sum(z > 3.5 for _, z, _ in line) >= 5
+    along = [(q[0] - p[0]) for p, q in zip(line, line[1:]) if p[1] > 3.4 and q[1] > 3.4]
+    assert sum(along) < 0                                      # homewards: outwards it would push them to the opponents
+
+
+def test_wall_fuel_makes_it_leave_by_the_bump():
+    row = [(-2.4 + 0.12 * i, z) for i in range(24) for z in (3.95, 3.8, 3.65)]
+    d, v = AdvancedDriver(robot("254")), match([bot(0, "254", -5.0, 2.5)], row, active=True, clock=25.0)
+    seen = []
+    run(d, v, 14, seen)
+    out = next(z for x, z in seen if x > -S.HUB_X)
+    assert abs(out) < 2.4, seen
+
+
+def test_1323_pulls_its_intake_in_for_a_moment_when_nothing_comes_out():
+    d, v = AdvancedDriver(robot("1323")), match([bot(0, "1323", -5.2, 1.5, hop=20, state="SHOOTING")], MIDDLE, active=True)
+    d.firing = True
+    outs = [d.advise(v, v["robots"][0]) for _ in range(40)]
+    assert 0 < sum(a[9] for a in outs) < 35
+
+
+def test_leans_on_the_wall_while_fuel_lies_against_it():
+    """Its middle at 3.45 or more takes that fuel, 5 cm less leaves most of it."""
+    for row, leans in (([(-1.5 + 0.1 * i, 3.96) for i in range(30)], True), ([(-1.5 + 0.1 * i, 3.6) for i in range(30)], False)):
+        d, v = AdvancedDriver(robot("254")), match([bot(0, "254", 1.8, 3.3, yaw=math.pi, vel=(-2.5, 0.0))], row, active=True)
+        outs, why = [], []
+        for _ in range(8):
+            outs += run(d, v, 1)
+            why += d.note["by"]
+        assert any("leans on the wall" in q for q in why) == leans, why
