@@ -286,3 +286,40 @@ def test_drives_in_once_nobody_keeps_it_out(gone, passes):
     if not passes:
         run(d, v, 25)
         assert v["robots"][0]["pos"][0] < -3.9
+
+
+@pytest.mark.parametrize("label", ["604", "4414", "1690", "971"])
+def test_makes_up_its_mind_about_fuel_at_home_and_keeps_to_it(label):
+    """While it shot it went for the depot and away from it again on every decision, and turned round for good just before it."""
+    depot = [(-7.9 + 0.15 * (i % 5), -2.2 + 0.15 * (i // 5)) for i in range(30)]
+    d, v = AdvancedDriver(robot(label)), match([bot(0, label, -5.4, -1.4, hop=int(0.67 * robot(label)["capacity"]))],
+                                               depot + spread(120, -2.5, 0.5, -3.0, 3.0), active=True, clock=12.9, phase="auto")
+    own, seen = shoots(d), []
+
+    def before(i, v):
+        own(i, v)
+        v["clock"] = 12.9 - 0.1 * i
+        if v["robots"][0]["pos"][0] < A.EDGE:
+            seen.append(bool(d.clearing))
+    run(d, v, 80, before=before)
+    assert sum(a != b for a, b in zip(seen, seen[1:])) <= 2, seen
+
+
+@pytest.mark.parametrize("z, stick", [(-0.1, 1.0), (0.1, -1.0)])
+def test_slides_past_the_hub_from_one_post_to_the_next(z, stick):
+    """In front of the middle of the hub it backed off half a metre and stopped, and it turned round on the way: the other was through."""
+    d, foe = AdvancedDriver(robot("1114")), rival(2.3, 1.2 * stick, hop=60, vel=(0.8, 3.5 * stick))
+    v = match([bot(0, "1114", S.HUB_X + 1.15, z, hop=50, yaw=math.pi / 2, vel=(0.0, 2.0 * stick)), foe], [], active=False, clock=18.0)
+    d.target, d.hold, d.post = 1, (1, False), 1.55 * stick
+    a = d.advise(v, v["robots"][0])
+    assert a[1] * stick > 0.8 and abs(a[2]) < 0.3, a
+
+
+@pytest.mark.parametrize("home, defends", [(40, False), (200, True)])
+def test_a_turret_with_enough_at_home_keeps_an_empty_one_from_its_stock(home, defends):
+    stock = [(5.5 + 0.1 * (i % 20), -3.0 + 0.3 * (i // 20)) for i in range(80)]
+    pile = [(-7.8 + 0.1 * (i % 20), -3.0 + 0.3 * (i // 20)) for i in range(home)]
+    d, v = AdvancedDriver(robot("4414")), match([bot(0, "4414", 1.2, 0.8, hop=75), rival(-0.4, 1.8, hop=4, vel=(0.5, 0.0))], stock + pile, active=False, clock=18.0)
+    for _ in range(6):
+        d.act(v, v["robots"][0])
+    assert (d.note["job"] == "defend") == defends, d.note.get("foes")

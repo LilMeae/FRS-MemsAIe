@@ -156,6 +156,9 @@ One round takes about 3 minutes, because matches run in real time. Expect improv
 - **Keeping opponents out of the trenches:** one that comes along the side wall and fits under the trench is heading for it. From 4.5 m before the hub line on, the driver's post is in front of that trench, and not beside the hub.
 - **A stockpile at home:** clearing it up that brings in next to nothing for 3 seconds is given up for a while. Seconds in which it shoots do not count for that: then more goes out than comes in, and what it collects does not show.
 - **Kept out with a load:** in our shift it passes the load home over an opponent that keeps it out, but only until a lane is free: one it reaches at least 2 m ahead of every opponent. Then it drives in to shoot.
+- **Fuel at home while it shoots:** a turret decides before it sets off. It goes only for fuel it can reach, collect and come back from before its hopper is empty, and then finishes that pass. Within 0.8 m of its exit, with little left on board, it does not change exits any more.
+- **Between two posts:** from one bump to the other the defender slides along the hub at full speed. It stays broadside and does not go round the hub, and it brakes only as late as it has to.
+- **An opponent that comes back empty for its stock:** a robot without a turret keeps it out. A turret does so only with 150 balls or more at home; until then passing brings more.
 - **Robots nobody drives:** an opponent that has not moved or shot for 8 seconds is not defended against.
 - **Climbing:** never. Neither hand-written driver can: `hardcoded.py` always sends Climb as off.
 

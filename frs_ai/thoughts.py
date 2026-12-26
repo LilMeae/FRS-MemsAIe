@@ -329,6 +329,7 @@ WORDS = {
     "self.swerve": (MEMORY, "Goes round a partner by (radians)", "Off its way, to keep clear of one that stands or drives there"),
     "self.behind": (MEMORY, "How long it has been going round partners", "In tenths of a second: it comes nearer the longer that takes"),
     "self.fence": (COLLECT, "Its part of mid-field in auto", "Its way stays between these two, so that it does not meet its partner"),
+    "self.at_home_": (MEMORY, "Balls lying at home", "With a shift's worth of them a turret keeps an opponent from its own stock, too"),
     "self.passes_": (MEMORY, "Balls in mid-field it could pass", "With enough of them a turret leaves defending to a partner without one"),
     "self.front": (COLLECT, "Pass along the front of our tower", "Fuel collects there that no other pass reaches"),
     "self.front_rest": (MEMORY, "Next sweep of the tower in", "Tenths of a second"),
