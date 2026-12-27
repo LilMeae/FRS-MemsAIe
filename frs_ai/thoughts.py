@@ -58,7 +58,7 @@ def headline(d, foes):
         return n["by"][-1][0].upper() + n["by"][-1][1:]
     if job == "defend":
         who = foes.get(d.target, "an opponent")
-        return {"bump": f"Bumping {who} to spoil its shots", "push": f"Pushing {who} back", "let go": f"Letting go of {who}, so that it is no pin"}.get(guard, f"Standing in the way of {who}")
+        return {"bump": f"Bumping {who} to spoil its shots", "push": f"Pushing {who} back", "slow": f"Getting in the way of {who} to slow it down", "catch": f"Keeping {who} from getting home with our fuel", "let go": f"Letting go of {who}, so that it is no pin"}.get(guard, f"Standing in the way of {who}")
     if job == "collect" and leg:
         return f"{'Passing and collecting' if d.passing else 'Shooting and collecting' if n.get('shooting') else 'Stealing' if d.raiding else 'Collecting'} {zone(leg['to'][0])}"
     lane = f" by the {lane_name(d.lane)}" if d.lane else ""
@@ -71,7 +71,7 @@ def headline(d, foes):
             return "Driving to where it can shoot"
         return {"shoot": "Shooting", "creep": "Shooting, and creeping into a pile"}.get(job, f"Shooting on the way to the {lane_name(n['goal'][1])}")
     return {"sweep the tower": "Clearing up in front of our tower", "gather": f"Pushing fuel together at the wall, in front of the {lane_name((getattr(d, 'gather', None) or {}).get('lane', 0))}", "plow": f"Pushing fuel into the {lane_name(d.plowing or 0)}", "line up": f"Lining up in front of the {lane_name(n['goal'][1])}", "pass": "Driving to where it can pass",
-            "race to the line": "Straight to the centre line, to be there first", "pass over": "Passing its load home over an opponent", "wait for them": "Waiting where an opponent has to come out",
+            "race to the line": "Out to the centre line, round behind the fuel and home", "screen": "Standing beside a defender, so that it cannot get to a partner", "pass over": "Passing its load home over an opponent", "wait for them": "Waiting where an opponent has to come out",
             "under the tower": "Sweeping the wall behind the tower"}.get(job, "Nothing to do: driving to its shooting spot")
 
 
@@ -144,7 +144,7 @@ def reasons(d, foes):
     if getattr(d, "second", False):
         add("A partner is in their zone already, so it stays out of there.")
     if d.banned:
-        add("A partner is at the other lane of a pair: using this one would be a blockade.")
+        add("A partner is at the other lane of a pair on their side: using this one would be a blockade.")
     if d.avoid:
         add("It keeps out of the " + " and the ".join(lane_name(k) for k in d.avoid) + ", where it was held up.")
     if d.stow and n.get("shooting"):
@@ -391,6 +391,14 @@ WORDS = {
     "self.shoved": (SHOOT, "Pushed while it aims", "For so many tenths of a second; then it drives clear"),
     "self.clear": (SHOOT, "Driving clear of a pusher", "Where to, and for how much longer"),
     "self.stopped": (COLLECT, "Somebody in its way at home", "For so many tenths of a second"),
+    "self.leaves": (COLLECT, "Does not turn back home for (0.1 s)", "After its last ball it leaves, whatever thin fuel lies there"),
+    "self.harmless": (LANES_, "Opponents that do not guard our exits", "They collect, shoot, pass or stand idle: it does not dodge them"),
+    "self.fills": (LANES_, "Balls on board each opponent lately", "One that takes fuel in is not guarding anything"),
+    "self.thief_": (DEFENCE, "Thief it holds up", "The opponent it keeps from getting home with fuel from our zone"),
+    "self.pin": (DEFENCE, "Has held the thief still for (0.1 s)", "It lets go before that is a pin"),
+    "self.came": (LANES_, "Came from (x)", "Where it was before it came near a hub line: it only backs out to there"),
+    "self.slip": (LANES_, "Slips past a defender on the bump", "Where across the bump it goes, which way, and for how long (0.1 s)"),
+    "self.slipped": (LANES_, "Until it may slip past again (0.1 s)", ""),
     "self.nest": (SHOOT, "Spot in front of our stock", "Because of a thief"),
     "self.creep": (SHOOT, "Creeps towards", "Into a pile while it shoots"),
     "self.crept": (SHOOT, "Is creeping", ""),
@@ -410,6 +418,9 @@ WORDS = {
     "self.lane": (LANES_, "Lane it uses", "Metres across the field: 1.55 is a bump, 3.4 a trench"),
     "self.open": (LANES_, "Lanes it fits through", ""),
     "self.avoid": (LANES_, "Lanes to keep out of (0.1 s)", "It was held up in them"),
+    "self.screen": (DEFENCE, "Screens at", "Where it stands so that a defender cannot get to a partner"),
+    "self.screened": (DEFENCE, "Screening while empty", "Decisions it has screened with next to nothing on board; after 20 it leaves"),
+    "self.leant": (DEFENCE, "Screen leans on it", "Decisions it has held that defender still; below 0 it is letting go"),
     "self.banned": (LANES_, "Lanes that would be a blockade", "Hub line and lane"),
     "self.plowing": (LANES_, "Lane it plows", ""),
     "self.gather": (LANES_, "Stroke towards a wall", "From, to and lane of the run that pushes fuel together for a plow"),

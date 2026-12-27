@@ -6,6 +6,7 @@ Every window works this out by itself from what the lobby shows, so the same all
 import asyncio
 import contextlib
 import itertools
+import random
 import re
 
 from .advanced import AIMS_ITSELF, LANES, TRENCH, depot_first, fits, known
@@ -95,6 +96,13 @@ def own_place(seats, marks, ours):
     others = [i for i, (_, _, me) in enumerate(team) if not me]
     where = dict(zip(others, marks[side])) if len(marks[side]) == len(others) else {}       # drawn in the order of the seats
     taken = {i: min(TRENCHES + BUMPS + [MIDDLE], key=lambda p: abs(p[1] - s * where[i][1])) for i in others if team[i][0] not in ours and i in where}
+    # Two drivers in different programs each take the other for a person. Both moved at once, saw the other gone, and moved back, until both
+    # stood side by side when the match began. So whoever stands well already, alone in its half, stays there.
+    me_ = next(i for i, (_, _, me) in enumerate(team) if me)
+    here = s * marks["own"][1] if "own" in marks else 0.0
+    robot, at = named(team[me_][1]), min(TRENCHES + BUMPS, key=lambda p: abs(p[1] - here))
+    if len(team) == 2 and len(taken) == 1 and robot and abs(here - at[1]) < 0.3 and at[1] in fits(robot, False) and all(p[1] * here < 0 and abs(p[1] - at[1]) >= 3.0 for p in taken.values()):
+        return s * at[0], s * at[1]
     x, z = places([named(label) for _, label, _ in team], taken)[next(i for i, (_, _, me) in enumerate(team) if me)]
     return s * x, s * z
 
@@ -123,7 +131,7 @@ async def kept_apart(wins, every=3.0):
         while True:
             with contextlib.suppress(Exception):               # the lobby may be gone at any moment: then the match begins
                 await take_places(wins)
-            await asyncio.sleep(every)
+            await asyncio.sleep(every * random.uniform(0.6, 1.4))      # never in step with another program
     task = asyncio.ensure_future(watch())
     try:
         yield

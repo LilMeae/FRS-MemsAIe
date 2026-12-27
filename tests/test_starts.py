@@ -190,3 +190,14 @@ def test_one_that_can_empty_the_depot_while_it_shoots_starts_on_its_side():
     for order in (team, team[::-1]):
         at = places(order)
         assert at[order.index(team[1])][1] < 0 < at[order.index(team[0])][1]
+
+
+def test_two_programs_do_not_chase_each_other_round_the_lobby():
+    """9999 and 6328, each in a program of its own, stood side by side when the match began."""
+    seats = lambda me: {"red": [("A", "9999", me == 0), ("B", "6328", me == 1)], "blue": []}
+    for order in ((0, 1), (1, 0)):
+        at = [3.4, 1.55]
+        for _ in range(3):
+            for i in order:
+                at[i] = own_place(seats(i), {"own": (0.0, at[i]), "red": [(0.0, at[1 - i])], "blue": []}, {"AB"[i]})[1]
+        assert at[0] * at[1] < 0 and max(map(abs, at)) < 2.0, at
