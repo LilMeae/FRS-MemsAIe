@@ -71,7 +71,7 @@ def headline(d, foes):
             return "Driving to where it can shoot"
         return {"shoot": "Shooting", "creep": "Shooting, and creeping into a pile"}.get(job, f"Shooting on the way to the {lane_name(n['goal'][1])}")
     return {"sweep the tower": "Clearing up in front of our tower", "gather": f"Pushing fuel together at the wall, in front of the {lane_name((getattr(d, 'gather', None) or {}).get('lane', 0))}", "plow": f"Pushing fuel into the {lane_name(d.plowing or 0)}", "line up": f"Lining up in front of the {lane_name(n['goal'][1])}", "pass": "Driving to where it can pass",
-            "pass over": "Passing its load home over an opponent", "wait for them": "Waiting where an opponent has to come out",
+            "race to the line": "Straight to the centre line, to be there first", "pass over": "Passing its load home over an opponent", "wait for them": "Waiting where an opponent has to come out",
             "under the tower": "Sweeping the wall behind the tower"}.get(job, "Nothing to do: driving to its shooting spot")
 
 
@@ -141,6 +141,8 @@ def reasons(d, foes):
         add("It runs from side to side to get past an opponent." if d.dodging[1] is None else f"It got ahead of an opponent on the {lane_name(d.dodging[1])}.")
     if len(d.open) == 2:
         add("It does not fit under a trench now" + (": it got stuck at one." if d.barred else "."))
+    if getattr(d, "second", False):
+        add("A partner is in their zone already, so it stays out of there.")
     if d.banned:
         add("A partner is at the other lane of a pair: using this one would be a blockade.")
     if d.avoid:
@@ -293,6 +295,9 @@ WORDS = {
     "note.ours": (SITUATION, "Balls at home", "On the floor of our zone, and worth going for"),
     "note.out": (SITUATION, "Balls farther out", "That it could fetch"),
     "note.stock": (SITUATION, "Balls in their zone", ""),
+    "note.thickest": (SITUATION, "Thickest pile there to steal", "Without what an opponent stands at and shoots from"),
+    "note.guarded": (SITUATION, "Balls there that are guarded", "An opponent stands at them and shoots: left alone"),
+    "note.middle": (SITUATION, "Thickest pile in mid-field", "With more there than in their zone it stops stealing"),
     "note.pile": (SITUATION, "Biggest pile there", "Balls within three by three metres in their zone"),
     "note.wanted": (SITUATION, "Balls it may go for", "After everything out of reach or not worth it is left out"),
     "note.thief": (SITUATION, "Opponent after our stock", ""),
@@ -367,6 +372,17 @@ WORDS = {
     "self.passing": (SHOOT, "Passing", ""),
     "self.stuck": (SHOOT, "Pass without a ball out (0.1 s)", ""),
     "self.pause": (SHOOT, "No passing for (0.1 s)", ""),
+    "self.raced": (COLLECT, "Has been to the line", "In auto it first drives straight there, and only then into the fuel"),
+    "self.rounds": "In auto: starts far enough out to turn along the centre line at full speed",
+    "self.inside": (DEFENCE, "Time in their zone (0.1 s)", "Of each of our robots"),
+    "self.second": (DEFENCE, "A partner is in their zone", "One of us is enough there: this one stays out, and defends or passes from mid-field"),
+    "self.saves": (COLLECT, "Saves its last balls", "Next to nothing to shoot: it collects at full speed first"),
+    "self.nearest": (COLLECT, "Comes home over the nearest bump", "The second time in auto"),
+    "self.outings": (MEMORY, "Times it left our zone", ""),
+    "self.outside_": (MEMORY, "Is outside our zone", ""),
+    "self.guarding": (MEMORY, "Who shot from a pile lately", "For how much longer that pile is left alone"),
+    "self.free_for": (MEMORY, "How long each opponent stood free", "Propped up against something, hitting it does nothing"),
+    "self.knocks": (MEMORY, "Whom it is hitting", "And for how much longer it does not let go"),
     "self.mound": (COLLECT, "Pile it is stealing", "Where, and how much lay there: the densest first"),
     "self.carry": (COLLECT, "Bringing a stolen load out", "It passes all of it home before it goes back in"),
     "self.over": (SHOOT, "Passing over an opponent", "It was kept out too long"),

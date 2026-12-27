@@ -51,6 +51,8 @@ async def drive(win, robot, seconds=175.0, mode="singleplayer", name="driver", h
     fast, sending = hz != HZ, None
     if fast and not (name in RATED and HZ <= hz <= FASTEST):
         raise ValueError(f"the {name} driver cannot decide {hz} times a second")
+    if name in RATED:                                          # straight ahead, with the intake out
+        win.ready = live.action_to_input([1.0, 0.0, 0.0, 1.0])
     await (win.start_solo(robot) if mode == "singleplayer" else win.wait_match())
     driver, special, intake, seen, pace = DRIVERS[name](robot), live.Special(), live.Intake(), Tracker(), Pace(hz)
     if getattr(driver, "board", 0) is None:                    # our robots in one room tell each other where they are going
@@ -161,6 +163,8 @@ async def join(code, robots, wait, name="driver", hz=HZ, keep_logs=None):
             print(f"{r['label']} joined {code} and is ready (hand-written driver: {name})", flush=True)
         print("Start the match whenever you like.", flush=True)
 
+        for w in wins if name in RATED else ():
+            w.ready = live.action_to_input([1.0, 0.0, 0.0, 1.0])
         async with (kept_apart(wins) if name == "advanced" else contextlib.nullcontext()):
             await asyncio.gather(*(w.wait_match(wait) for w in wins))
 

@@ -183,3 +183,10 @@ def test_does_not_defend_against_a_robot_nobody_drives():
         d.act(v, v["robots"][0])
         guards.append(d.target)
     assert guards[5] == 1 and guards[-1] is None
+
+
+def test_one_that_can_empty_the_depot_while_it_shoots_starts_on_its_side():
+    team = [named(q) for q in ("7769", "5460")]
+    for order in (team, team[::-1]):
+        at = places(order)
+        assert at[order.index(team[1])][1] < 0 < at[order.index(team[0])][1]

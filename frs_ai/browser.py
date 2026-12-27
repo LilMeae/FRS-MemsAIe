@@ -8,6 +8,7 @@ from __future__ import annotations
 import asyncio
 import json
 import re
+import time
 import subprocess
 import urllib.request
 from pathlib import Path
@@ -267,12 +268,18 @@ class Window:
             await asyncio.sleep(0.25)
         raise RuntimeError(f"room never became ready ({seats}/{players} seated)")
 
+    ready = None                                               # the sticks to hold until the match begins
+
     async def wait_match(self, seconds=30.0):
-        for _ in range(int(seconds * 10)):
+        """Until the match has begun. People hold their stick through the countdown and are off at once: with `ready` set, so do we."""
+        end = time.monotonic() + seconds
+        while time.monotonic() < end:
             s = await self.state()
             if s and s["phase"] == "auto" and s["robots"]:
                 return
-            await asyncio.sleep(0.1)
+            if s and self.ready:
+                await self.page.evaluate(INPUT_JS, self.ready)
+            await asyncio.sleep(0.02 if s and self.ready else 0.1)
         raise RuntimeError("match did not start")
 
     async def text(self):

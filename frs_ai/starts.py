@@ -8,7 +8,7 @@ import contextlib
 import itertools
 import re
 
-from .advanced import LANES, TRENCH, depot_first, fits, known
+from .advanced import AIMS_ITSELF, LANES, TRENCH, depot_first, fits, known
 from .robots import ALL
 
 # (metres out, z). The game keeps a robot on its strip along the starting line, so these need not be exact.
@@ -20,6 +20,11 @@ DEPOT_SIDE = -1.0
 
 def named(label):
     return known(next((r for r in ALL if r["label"] == label), None))
+
+
+def mobile(robot):
+    """Can it empty the depot while it shoots? Turrets, and the one that turns a little."""
+    return bool(robot and (robot["turret"] or robot["label"] in AIMS_ITSELF))
 
 
 def places(team, taken=None):
@@ -46,7 +51,7 @@ def places(team, taken=None):
                 sum(i == depot for i in trench),                       # it goes for the depot: another one is at the fuel in the middle first
                 -round(sum(team[i]["speed"] if team[i] else 0 for i in trench), 2), beside,
                 0 if depot is None else at[depot][1] * DEPOT_SIDE < 0,
-                sum(bool(r and r["turret"]) and p[1] * DEPOT_SIDE < 0 for r, p in zip(team, at)))
+                sum(mobile(r) and p[1] * DEPOT_SIDE < 0 for r, p in zip(team, at)))
 
     best = None
     for some in itertools.permutations(spots, len(free)):
