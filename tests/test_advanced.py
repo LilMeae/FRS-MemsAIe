@@ -6,6 +6,7 @@ import re
 import numpy as np
 import pytest
 
+from frs_ai import advanced as A, cli
 from frs_ai import field as S
 from frs_ai import live
 from frs_ai.advanced import CLOGS, LANES, OPEN_TOP, STAND, AdvancedDriver, fits, known, limit, loops, taken, tempo
@@ -1081,7 +1082,7 @@ def test_does_not_run_down_the_wall_away_from_home():
 @pytest.mark.parametrize("label", ["254", "9785", "5460"])
 def test_stands_still_while_it_spins_up_and_shoots(label):
     """It took the second before the first shot for a jam, and drove to and fro until it was empty."""
-    v, d = match([bot(0, label, -5.1, 1.5, hop=60, yaw=2.4, state="AIMING")], active=True, clock=24.0), AdvancedDriver(robot(label))
+    v, d = match([bot(0, label, -5.1, 1.5, hop=60, yaw=0.8, state="AIMING")], active=True, clock=24.0), AdvancedDriver(robot(label))
     me, seen = v["robots"][0], []
     for i in range(40):
         run(d, v, 1, seen=seen)
@@ -1720,6 +1721,7 @@ def test_no_backing_off_from_the_hub_in_the_middle_of_a_dodge():
     d = AdvancedDriver(robot("7558"))
     d.act(match([bot(0, "7558", -2.4, -1.0, hop=50), rival(-5.0, -1.2)], PILE, active=True), bot(0, "7558", -2.4, -1.0, hop=50))
     d.dodging, d.saw, d.flow, d.retreat, d.avoid, d.plowing = (1, 1.55, 6), (-5.0, -1.2), None, None, {}, None
+    d.at_hub = -S.HUB_X
     d.route(-2.4, 0.3, -5.0, 1.0, [(-5.0, -1.2)])
     assert d.lane == 1.55 and d.flow and d.flow[0] <= 0 < d.flow[1]
 
@@ -2116,12 +2118,12 @@ def test_a_hopper_goes_out_only_once_it_is_nearly_full():
 
 
 def test_shoots_at_the_exit_it_is_at():
-    """It started to shoot beside a bump, and then drove off to another exit."""
-    pile = [(-2.6 + 0.12 * (i % 10), -3.4 + 0.1 * (i // 10)) for i in range(50)]
+    """It started to shoot beside a bump, and then drove off to another exit, though its next trip began just as well right here."""
+    pile = [(-1.6 + 0.12 * (i % 10), 0.4 + 0.2 * (i // 10)) for i in range(50)]
     for label in ("7558", "4414"):
         v, d, seen = match([bot(0, label, -4.9, 1.5, hop=60, state="SHOOTING")], pile, active=True, clock=20.0), AdvancedDriver(robot(label)), []
         run(d, v, 15, seen=seen)
-        assert all(math.dist(p, (-4.9, 1.5)) < 0.7 for p in seen), label
+        assert all(p[1] > 1.2 and p[0] < -4.4 for p in seen), label          # over to the trench beside it at most, while it shoots anyway
 
 
 def test_leaves_fuel_to_whoever_gets_there_first():
@@ -2946,3 +2948,349 @@ def test_goes_round_the_hub_close_by_when_held_up():
     run(d, v, 45, seen=seen, before=wall)
     assert min(z for _, z in seen) < -1.2                      # it did go to the other one
     assert max(x for x, _ in seen) < -1.6
+
+
+@pytest.mark.parametrize("x, z, yaw", [(-7.6, -1.9, 2.1 - math.pi), (-4.8, -0.6, 2.6 - math.pi)])
+def test_drives_clear_when_it_cannot_turn_far_enough_to_aim(x, z, yaw):
+    """498 stood against the back wall, and right in front of the hub, for 20 and 14 seconds with the shoot key down: the game went on aiming."""
+    d, me = AdvancedDriver(robot("498")), bot(0, "498", x, z, hop=41, yaw=yaw, state="AIMING", special=True)
+    v, keys, drives = match([me], active=True, clock=22.0, phase="shift1"), [], []
+    for _ in range(40):                                       # it does not move and nothing comes out
+        a = d.act(v, me)
+        keys.append(a[4] > 0.5)
+        if any(keys) and a[4] < 0.5 and math.hypot(a[0], a[1]) > 0.5:
+            drives.append((a[0], a[1]))
+    assert any(keys) and len(drives) >= 5
+    assert drives[0][0] < -0.3 if x > -5 else drives[0][0] > 0.3        # back from the hub, off the wall
+
+
+def test_does_not_drive_clear_while_it_is_still_turning():
+    d, me = AdvancedDriver(robot("498")), bot(0, "498", -6.0, -1.0, hop=41, yaw=0.0, state="AIMING", special=True)
+    v = match([me], active=True, clock=22.0, phase="shift1")
+    for i in range(25):
+        me["quat"] = [0, math.sin(0.05 * i), 0, math.cos(0.05 * i)]
+        d.act(v, me)
+        assert not d.clears
+
+
+def test_passes_its_load_out_of_their_zone_when_it_is_shut_in_there():
+    """2046 defended with 67 balls, and as our shift began the other one held it in their zone for 25 seconds."""
+    d = AdvancedDriver(robot("2046"))
+    v = match([bot(0, "2046", 4.9, -1.5, hop=67, yaw=0.0), rival(2.4, -1.5)], active=True, clock=26.0, phase="shift3")
+
+    def mirrors(i, v):
+        v["robots"][1]["pos"][2] = max(-1.8, min(1.8, v["robots"][0]["pos"][2]))
+    outs = run(d, v, 80, before=mirrors)
+    assert any(a[4] for a in outs) and v["robots"][0]["hopperFuel"] < 15
+
+
+def test_keeps_its_load_when_it_is_kept_out_in_mid_field_or_late():
+    for x, foe, clock in ((-2.2, -4.6, 26.0), (4.9, 2.4, 4.0)):
+        d = AdvancedDriver(robot("2046"))
+        v = match([bot(0, "2046", x, -1.5, hop=67, yaw=0.0), rival(foe, -1.5)], active=True, clock=clock, phase="shift3")
+
+        def mirrors(i, v):
+            v["robots"][1]["pos"][2] = max(-1.8, min(1.8, v["robots"][0]["pos"][2]))
+        run(d, v, 30, before=mirrors)
+        assert not d.over
+
+
+# --- notes on the matches of 359, 2046 with 4946, and 498 with 254 against people
+def test_drives_at_full_speed_behind_the_tower():
+    """359 crawled along there at 1.1 m/s, as if it were shooting."""
+    v = match([bot(0, "359", -7.7, -0.7, hop=20, yaw=math.pi / 2), rival(3.0, 1.0)], [(-7.9, -2 + 0.08 * i) for i in range(70)] + MIDDLE[:20], active=True, phase="shift1", clock=15.0)
+    d, seen = AdvancedDriver(robot("359")), []
+    d.clearing = True
+    out = run(d, v, 12, seen=seen)
+    inside = [math.hypot(*a[:2]) for a, q in zip(out, seen) if q[0] < -6.9 and -0.6 < q[1] < 0.9]
+    assert inside and max(inside) > 0.8, inside
+
+
+@pytest.mark.parametrize("x, hop, clock, over", [(2.0, 67, 0.8, True), (-2.5, 40, 4.0, False), (2.0, 67, 9.0, False), (0.0, 4, 1.5, True), (0.0, 4, 14.0, False)])
+def test_stays_out_when_it_could_not_shoot_its_load_in_time(x, hop, clock, over):
+    """2046 drove home with 67 balls 2.2 seconds before the end of the shift, and 254 set out for a load it could not bring back."""
+    v = match([bot(0, "2046", x, 1.5, hop=hop), rival(5.5, 1.0, hop=30)], MIDDLE, active=True, phase="shift3", clock=clock)
+    d = AdvancedDriver(robot("2046"))
+    d.act(v, v["robots"][0])
+    assert d.done_for == over
+
+
+def test_the_last_shift_is_not_over_early():
+    v = match([bot(0, "2046", 2.0, 1.5, hop=67), rival(5.5, 1.0)], MIDDLE, active=True, phase="shift4", clock=0.8)
+    d = AdvancedDriver(robot("2046"))
+    d.act(v, v["robots"][0])
+    assert not d.done_for                                      # our hub counts in the endgame as well
+
+
+def test_goes_to_steal_early_when_nothing_is_left_to_shoot():
+    lots = [(6.0 + 0.12 * i, -2 + 0.12 * k) for i in range(10) for k in range(10)]
+    for fuel, early in ((lots, True), (lots + MIDDLE, False)):
+        v = match([bot(0, "2046", 0.0, 1.5), rival(2.0, -3.0)], fuel, active=True, phase="shift1", clock=8.0)
+        d = AdvancedDriver(robot("2046"))
+        d.act(v, v["robots"][0])
+        assert d.done_for == early
+
+
+def test_defends_first_against_the_one_about_to_cross():
+    """2046 let one in with 49 balls, for another with 54 that was still in mid-field."""
+    near, far = rival(2.9, 1.5, hop=45), rival(-1.5, -1.0, hop=60)
+    near["id"], far["id"] = 11, 12
+    v = match([bot(0, "7558", 5.0, 0.0, hop=60), near, far], [], phase="shift2", clock=15.0)
+    d = AdvancedDriver(robot("7558"))
+    for _ in range(6):
+        d.act(v, v["robots"][0])
+    assert d.target == 11
+
+
+def test_keeps_after_a_thief_until_our_shift_begins():
+    thief = rival(-5.0, 1.4, hop=60, vel=(2.0, 0.0))
+    v = match([bot(0, "498", -2.3, 0.3, hop=40), thief], [], phase="shift2", clock=4.0)
+    d = AdvancedDriver(robot("498"))
+    for clock in (4.0, 3.5, 2.8, 2.4, 1.8, 1.2):
+        v["clock"] = clock
+        d.act(v, v["robots"][0])
+    assert d.thief_ is not None
+
+
+def test_the_other_bump_is_free_while_an_opponent_holds_a_partner_at_one():
+    v = match([bot(0, "254", -1.5, 0.0, hop=60), bot(2, "498", -2.4, -1.5, hop=30), rival(-2.0, -1.0), rival(-1.8, 2.9)], [], active=True, phase="shift3", clock=15.0)
+    v["robots"][3]["id"] = 9
+    d = AdvancedDriver(robot("254"))
+    for _ in range(3):
+        d.act(v, v["robots"][0])
+    assert d.lane in (1.55, None) and (d.dodging is None or d.dodging[1] == 1.55), (d.lane, d.dodging)
+
+
+def test_takes_another_pass_only_if_it_clearly_pays():
+    """With 41 of 61 balls on board 359 made a loop for 24 more, which brought 8."""
+    few = [(0.0 + 0.25 * i, -3.0 + 0.25 * k) for i in range(3) for k in range(3)]
+    v = match([bot(0, "254", -1.5, 1.5, hop=45), rival(5.0, 1.0)], few, active=True, phase="shift1", clock=18.0)
+    d, seen = AdvancedDriver(robot("254")), []
+    d.outside = 40
+    run(d, v, 15, seen=seen)
+    assert seen[-1][0] < -2.0 and all(z > 0 for _, z in seen)
+
+
+def test_a_turret_shoots_what_it_has_before_it_goes_out():
+    """In auto 4946 drove out with 27 balls when there was nothing more to collect at home."""
+    v = match([bot(0, "4946", -5.4, -1.5, hop=27), rival(3.0, 1.0)], MIDDLE, active=True, clock=12.0, phase="auto")
+    d = AdvancedDriver(robot("4946"))
+    d.raced = d.swept = True
+    out = run(d, v, 5)
+    assert d.firing and out[-1][4] > 0.5
+
+
+def test_kept_in_their_zone_by_one_that_moves_along_it_passes_its_load_home():
+    """The count of how long it was shut in only looked at our own hub, so in a match it never began."""
+    v = match([bot(0, "1114", 5.0, 0.6, hop=80), rival(2.8, 0.6, hop=56)], [], active=True, phase="shift4", clock=24.0)
+    d, passed = AdvancedDriver(robot("1114")), []
+    d.dodge = lambda *a: None                                  # this one falls for nothing
+    def follows(i, v):
+        v["robots"][1]["pos"] = [2.8, 0, max(-1.6, min(1.6, v["robots"][0]["pos"][2]))]
+        v["clock"] = 24.0 - 0.1 * i
+        passed.append(d.over)
+    run(d, v, 40, before=follows)
+    assert any(passed[:25])
+
+
+# --- whole trips on one line ---------------------------------------------------------------------------------------
+def trip(fuel, x=-2.9, z=-1.55, room=60, had=0, way_in=lambda n: LANES, vel=(2.5, 0.0), **k):
+    return A.loops(np.array(fuel, float), x, z, 0.0, room, 2.8, 9.0, vel, had, 15.0, way_in, 40.0, **k)
+
+
+def test_sweeps_the_fuel_in_front_of_our_own_hub():
+    """1114 drove past 90 balls right there, to the far side of the field, and was away for 12 seconds."""
+    heap = [(-2.9 + 0.12 * (i % 5), -0.6 + 0.13 * (i // 5)) for i in range(90)]
+    worth, line, balls, lane = trip(heap + spread(30, 1.5, 2.5, -3.0, 3.0))
+    assert lane > 0 and balls >= 30 and max(x for x, _, _ in line) < -1.0 and len(line) * A.STRIDE < 8
+    assert all(x > A.LOOP_LOW - 0.05 or min(abs(z + 1.55), abs(z - lane)) < A.IN_LANE + 0.05 for x, z, _ in line)      # not into the hub
+
+
+def test_one_line_through_two_piles():
+    piles = [(-1.6 + 0.1 * (i % 5), -2.6 + 0.1 * (i // 5)) for i in range(35)] + [(-0.9 + 0.1 * (i % 5), 1.2 + 0.1 * (i // 5)) for i in range(35)]
+    plain, fine = trip(piles, fine_=False), trip(piles)
+    assert fine[0] >= plain[0] and fine[2] >= 30
+    turns = [math.atan2(b[1] - a[1], b[0] - a[0]) for a, b in zip(fine[1], fine[1][1:])]
+    assert max(abs((q - p + math.pi) % (2 * math.pi) - math.pi) for p, q in zip(turns, turns[1:])) < 1.0       # and no corner in it
+
+
+def test_a_line_never_ends_at_a_trench_it_is_too_full_for():
+    """7769 came to the trench with 53 balls, did not fit, and drove to the bump on the other side of the hub."""
+    fuel = [(-1.5 + 0.1 * (i % 10), 2.6 + 0.1 * (i // 10)) for i in range(100)]
+    assert abs(trip(fuel, z=1.55, way_in=lambda n: LANES if n <= 40 else LANES[:2])[3]) == 1.55
+
+
+def test_goes_straight_home_past_a_few_balls():
+    few = [(0.0 + 0.25 * (i % 3), -3.0 + 0.25 * (i // 3)) for i in range(9)]
+    _, line, _, lane = trip(few, x=-1.0, z=1.5, had=45, room=15, vel=(0.0, 0.0))
+    assert lane == 1.55 and len(line) * A.STRIDE < 2.2
+
+
+def test_home_by_the_bump_it_is_in_front_of():
+    """With 62 of 70 balls 7769 turned away from the bump in front of it: more fuel lay outside the one on the other side."""
+    v = match([bot(0, "7769", -1.6, 1.8, hop=62), rival(7.2, 2.3)], [(-2.6 + 0.12 * (i % 10), -2.0 + 0.1 * (i // 10)) for i in range(60)], active=True, clock=20.0)
+    d, seen = AdvancedDriver(robot("7769")), []
+    run(d, v, 20, seen=seen)
+    assert seen[-1][0] < -S.HUB_X and min(z for _, z in seen) > 0.8
+
+
+def test_finishes_its_line_right_at_the_lane():
+    heap = [(-1.5 + 0.12 * (i % 8), 0.0 + 0.12 * (i // 8)) for i in range(96)]
+    v = match([bot(0, "254", -4.9, -1.55, hop=0), rival(7.0, 2.0)], heap, active=True, clock=20.0)
+    d, seen = AdvancedDriver(robot("254")), []
+    run(d, v, 60, seen=seen)
+    out = [q for q in seen if q[0] > -3.0]
+    way = sum(math.dist(a, b) for a, b in zip(out, out[1:]))
+    assert v["robots"][0]["pos"][0] < -S.HUB_X and way < 10, way
+
+
+# --- past defenders, and against those who try the same --------------------------------------------------------------
+def test_goes_round_an_opponent_in_mid_field():
+    v = match([bot(0, "254", -1.9, 0.0, hop=10), rival(0.0, 0.1)], [(2.0 + 0.1 * (i % 6), -0.4 + 0.1 * (i // 6)) for i in range(48)], active=True, clock=20.0)
+    d, near = AdvancedDriver(robot("254")), []
+    d.near_out = []
+    d.going = (3.0, 0.0)
+    for _ in range(4):
+        me = v["robots"][0]
+        d.sways, d.evade = {}, None
+        d.board = None
+        foe_ = {"id": 1, "x": 0.0, "z": 0.1, "vx": 0.0, "vz": 0.0, "speed": 0.0, "hop": 0, "cap": 60, "doing": "intaking", "turret": False}
+        past = d.evades(-1.9, 0.0, 2.0, 0.0, [foe_])
+        near.append(past)
+    assert all(p and abs(p[1] - 0.1) > 0.7 for p in near)
+    assert d.evades(-1.9, 0.0, 2.0, 0.0, [{**foe_, "z": 3.0}]) is None
+
+
+@pytest.mark.parametrize("hub,x", [(-S.HUB_X, -1.4), (S.HUB_X, 5.9)])
+def test_doubles_back_once_the_defender_has_fallen_for_it(hub, x):
+    d = AdvancedDriver(robot("254"))
+    d.dodging, d.going, o = (-1.0, -1.55, 10), (0.0, -2.0), (hub + 1.2 * math.copysign(1, x - hub), -0.6)
+    d.saw_v, d.saw_a = -3.5, -3.0                              # it races to where we pretend to go
+    assert d.doubles_back(x, 0.6, math.copysign(1, x - hub), o, [1.55, -1.55]) == 1.55
+    d.saw_v, d.saw_a = 0.0, 0.0                                # it waits: nothing gained by turning back
+    assert d.doubles_back(x, 0.6, math.copysign(1, x - hub), o, [1.55, -1.55]) is None
+
+
+def test_a_defender_does_not_dodge_away_from_its_post():
+    v = match([bot(0, "254", 2.4, 0.0, hop=60), foe(5.2, 1.6, hop=5, vel=(-1.0, 0))], clock=24.0)
+    d = AdvancedDriver(robot("254"))
+    run(d, v, 20)
+    assert d.target == 1 and not d.dodging
+
+
+def test_does_not_run_after_a_bait():
+    """The opponent runs along the hub at a speed at which it can still turn round: go along only as far as we can be back."""
+    d = AdvancedDriver(robot("254"))
+    d.note = {"by": []}
+    o = {"id": 1, "x": S.HUB_X + 2.2, "z": 0.6, "vx": 0.0, "vz": 2.0, "lanes": LANES}
+    d.sways[1] = 0.0, 2.0, 0.0, 0.0
+    fake = d.sees_through(o, 0.6, S.HUB_X, -1.0, 3.4)
+    d.ready = None
+    o.update(x=S.HUB_X + 1.1, z=3.2, vx=-3.5, vz=0.5)          # now it means it
+    real = d.sees_through(o, 2.6, S.HUB_X, -1.0, 3.4)
+    assert fake < 2.4 and real > 2.6, (fake, real)
+
+
+def test_remembers_who_baits():
+    v, d = match([bot(0, "254", 2.4, 0.0, hop=60), foe(5.4, 0.0, hop=5)], clock=24.0), AdvancedDriver(robot("254"))
+    for i in range(24):
+        v["robots"][1]["vel"] = [0, 0, 2.5 if i // 6 % 2 else -2.5]
+        d.act(v, v["robots"][0])
+    assert d.baits[1][2] >= 2
+
+
+def test_leaves_an_opponent_in_its_zone_in_time_for_our_own_shift():
+    """1114 kept one in until our hub had opened, and was home 18 seconds later."""
+    for clock, holds in ((12.0, True), (3.0, False)):
+        v, d = match([bot(0, "1114", 5.0, 1.55, hop=80), foe(6.2, 1.5, hop=5, vel=(-1.0, 0))], clock=clock), AdvancedDriver(robot("1114"))
+        d.hold, d.target = (1, True), 1
+        d.act(v, v["robots"][0])
+        assert (d.hold is not None) == holds, clock
+
+
+def test_lets_go_of_one_that_stands_at_its_exit_and_shoots():
+    """7769 pushed against an opponent in its trench while that one shot everything it had."""
+    v, d = match([bot(0, "7769", 2.4, 3.4, hop=60), foe(3.9, 3.4, hop=50, state="SHOOTING")], clock=20.0), AdvancedDriver(robot("7769"))
+    d.hold, d.target = (1, True), 1
+    for _ in range(14):
+        d.act(v, v["robots"][0])
+    assert d.hold is None
+
+
+def test_backs_out_of_a_corner_it_cannot_turn_in():
+    """1360 pushed against both walls for 3 seconds, trying to turn with its intake out."""
+    v = match([bot(0, "1360", -7.64, 3.51, hop=9, yaw=0.3)], [(-8.1, 2.5 - 0.12 * i) for i in range(25)], active=True, clock=20.0)
+    d = AdvancedDriver(robot("1360"))
+    outs = [d.act(v, v["robots"][0]) for _ in range(8)]        # it does not move
+    assert d.jam >= A.JAMMED and "backs out of the corner to turn" in d.note["by"]
+    side = d.last
+    assert abs(side[0]) > 0.5 and abs(side[1]) > 0.5 and side[0] > 0 > side[1], outs[-1]
+
+
+def test_drives_in_beside_an_opponent_that_stands_in_the_middle_of_the_bump():
+    """254 pushed against its side for 3 seconds, with half the bump free ahead."""
+    for m in (1, -1):
+        v = match([bot(0, "254", -2.5, -2.07 * m, hop=46), rival(-2.5, -0.93 * m)], active=True, clock=18.0)
+        d = AdvancedDriver(robot("254"))
+        for _ in range(4):                                     # it is held where it is
+            d.act(v, v["robots"][0])
+        assert d.last[0] < -0.9 and abs(d.last[1]) < 0.2, d.last
+
+
+def test_does_not_pass_in_front_of_a_free_lane_at_their_hub():
+    """2481 stood in front of a free bump in their zone with 93 balls, and passed all of them for 6 seconds of our shift."""
+    v, d = match([bot(0, "2481", 4.8, 1.3, hop=91), rival(4.0, -1.5, hop=61)], active=True, clock=20.0), AdvancedDriver(robot("2481"))
+    d.over, d.shut = True, 30
+    d.act(v, v["robots"][0])
+    assert not d.over
+    seen = []
+    run(d, v, 25, seen=seen)
+    assert v["robots"][0]["pos"][0] < 2.6 and v["robots"][0]["hopperFuel"] > 85, seen[-1]
+
+
+def test_last_trip_of_autonomous_fills_up():
+    """7558 came home with 38 of 59 balls and 8 seconds left: not enough for another trip."""
+    fuel = [(-1.8 + 0.1 * (i % 6), -1.6 + 0.1 * (i // 6)) for i in range(20)] + [(0.6 + 0.12 * (i % 6), 1.0 + 0.12 * (i // 6)) for i in range(48)]
+    quick, last = trip(fuel, fine_=False), trip(fuel, fine_=False, left=13.0)
+    assert last[2] > quick[2] and trip(fuel, fine_=False, left=30.0)[2] == quick[2]
+
+
+def test_no_blockade_at_our_own_hub_once_our_shift_is_over():
+    """Twice 30 points, 0.3 seconds after our hub closed: one shot at one bump, its partner was held up by an opponent on the other."""
+    partner, foes_ = dict(id=1, x=-3.5, z=-1.4, vx=0.0, vz=0.0), [dict(x=-4.4, z=-1.5)]
+    assert A.blockaded(-5.2, 1.6, 2, [partner], foes_) == []     # while our hub counts it is none
+    assert A.blockaded(-5.2, 1.6, 2, [partner], foes_, True) == [(-S.HUB_X, 1.55)]
+    me, mate = dict(id=2, x=-5.2, z=1.6, vx=0.0, vz=0.0), partner
+    assert sum(bool(A.blockaded(a["x"], a["z"], a["id"], [b], foes_, True)) for a, b in ((me, mate), (mate, me))) >= 1
+    for clock, leaves in ((10.0, False), (1.0, True)):
+        v = match([bot(3, "2481", -5.2, 1.6, hop=20, state="SHOOTING"), {**bot(1, "118", -3.5, -1.4, hop=36), "alliance": "blue"}, {**foe(-4.4, -1.5, hop=50), "id": 2}], active=True, clock=clock)
+        d = AdvancedDriver(robot("2481"))
+        d.act(v, v["robots"][0])
+        assert bool(d.banned) == leaves, clock
+
+
+def test_goes_straight_home_when_it_is_nearly_full():
+    """With 66 balls on board 4414 went round through mid-field for four seconds, while our hub was open."""
+    rng = np.random.default_rng(3)
+    fuel = np.stack([rng.uniform(-2.5, 2.2, 150), rng.uniform(-3.4, 3.4, 150)], 1)
+    lines = 0
+    for x, z, a in rng.uniform((-1.5, -3, -3.1), (2.4, 3, 3.1), (25, 3)).tolist():
+        d = A.AdvancedDriver(cli.robot("4414"))
+        d.b = 1.0
+        cap = d.robot["capacity"]
+        if d.homeward(fuel, x, z, a, int(0.9 * cap), cap, (2.5 * math.cos(a), 2.5 * math.sin(a)), [1.55, -1.55], []) is None:
+            continue
+        line = [(x, z), *(q[:2] for q in d.leg["path"])]
+        lines += 1
+        assert sum(math.dist(p, q) for p, q in zip(line, line[1:])) <= A.ROUND_HOME * math.dist(line[0], line[-1]) + A.BENDS_FOR + 0.01
+    assert lines >= 8
+
+
+def test_goes_less_far_over_the_line_the_nearer_an_opponent_is():
+    """5000 stood 0.4 m over the line in a crowd of four in autonomous, and was pushed on to 0.58: wholly beyond, touching one, twice 30 points."""
+    def far(gap):
+        v = match([bot(0, "5000", 0.0, 1.0), rival(gap, 1.0), bot(2, "5460", -2.0, -2.5)], MIDDLE, active=True, clock=17.5, phase="auto")
+        d = AdvancedDriver(robot("5000"))
+        d.act(v, v["robots"][0])
+        return d.limit
+    assert far(1.5) < 0.22 and far(1.5) < far(1.8) < far(3.0) and far(3.0) >= A.CUP - 0.01

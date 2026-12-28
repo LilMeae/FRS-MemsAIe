@@ -17,6 +17,8 @@ TRENCHES = [(-3.85, n) for n in LANES if abs(n) == TRENCH]
 BUMPS = [(-4.6, n) for n in LANES if abs(n) < TRENCH]
 MIDDLE = (-4.7, 0.0)                    # behind the hub: only for a third robot that fits under no trench
 DEPOT_SIDE = -1.0
+# Their intake is still unfolding when they reach the trench's bar: in 7 of 8 starts there 1833 hung on it, for 1.5 seconds or more.
+HANGS = {"1833", "9785"}
 
 
 def named(label):
@@ -33,7 +35,7 @@ def places(team, taken=None):
     taken = taken or {}
     depot = depot_first(team)
     free = [i for i in range(len(team)) if i not in taken]
-    low = [bool(r) and TRENCHES[0][1] in fits(r, False) for r in team]
+    low = [bool(r) and TRENCHES[0][1] in fits(r, False) and r["label"] not in HANGS for r in team]
     size = [r["capacity"] if r else 0 for r in team]
     spots = TRENCHES + BUMPS + [MIDDLE]
 

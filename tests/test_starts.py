@@ -57,10 +57,17 @@ def test_two_robots_start_as_far_apart_as_they_can():
 
 
 def test_of_three_the_fastest_take_the_trenches_and_the_third_stands_with_the_smaller_one():
-    a = at("254", "9785", "7407")                              # 4.39, 4.91 and 4.30 m/s; 72, 60 and 50 balls
-    assert abs(a["9785"]) == abs(a["254"]) == 3.4 and abs(a["7407"]) == 1.55 and a["7407"] * a["9785"] > 0
+    a = at("254", "7558", "7407")                              # 4.39, 4.51 and 4.30 m/s; 72, 59 and 50 balls
+    assert abs(a["7558"]) == abs(a["254"]) == 3.4 and abs(a["7407"]) == 1.55 and a["7407"] * a["7558"] > 0
     a = at("2481", "1114", "254")                              # two over the bumps, and 1114 holds less than 2481
     assert a["2481"] * a["1114"] < 0 and abs(a["254"]) == 3.4 and a["254"] * a["1114"] > 0
+
+
+def test_a_robot_that_hangs_on_the_bar_starts_at_a_bump():
+    """1833 was still unfolding its intake there, and lost 3 seconds of auto."""
+    for label in ("1833", "9785"):
+        a = at(label, "498")
+        assert abs(a[label]) == 1.55 and abs(a["498"]) == 3.4
 
 
 def test_the_slowest_turret_starts_on_the_side_of_the_depot_and_leaves_the_trenches_to_the_others():
